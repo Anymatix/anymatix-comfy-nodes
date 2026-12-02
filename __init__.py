@@ -16,7 +16,14 @@ import threading
 from server import PromptServer
 import app
 from .fetch import pick_durable_dir
-from .anymatix_credentials import has_civitai_token, redact_secrets, set_civitai_token, strip_url_token
+from .anymatix_credentials import (
+    has_civitai_token,
+    has_huggingface_token,
+    redact_secrets,
+    set_civitai_token,
+    set_huggingface_token,
+    strip_url_token,
+)
 from . import anymatix_prefetch
 
 from .anymatix_checkpoint_fetcher import (
@@ -608,9 +615,10 @@ _journal("boot", host=socket.gethostname())
 
 @routes.post("/anymatix/credentials")
 async def receive_credentials(request):
-    """The user's Civitai key, out of band: never a node input.
+    """The user's Civitai key and Hugging Face token, out of band: never a node input.
 
-    Body `{"civitai": "<key>"}`; an empty or missing value clears it. Held in
+    Body `{"civitai": "<key>", "huggingface": "<token>"}`; an empty or missing
+    value clears it. Held in
     this process's memory only (`anymatix_credentials.py`); nothing is printed,
     nothing is written, and no route reads it back -- the answer says only
     whether a key is now held.
@@ -619,8 +627,12 @@ async def receive_credentials(request):
         data = await request.json()
     except Exception:
         return web.json_response({"status": "error", "error": "body is not JSON"}, status=400)
-    set_civitai_token(data.get("civitai") if isinstance(data, dict) else None)
-    return web.json_response({"status": "ok", "civitai": has_civitai_token()})
+    body = data if isinstance(data, dict) else {}
+    set_civitai_token(body.get("civitai"))
+    set_huggingface_token(body.get("huggingface"))
+    return web.json_response(
+        {"status": "ok", "civitai": has_civitai_token(), "huggingface": has_huggingface_token()}
+    )
 
 
 @routes.post("/anymatix/prefetch")

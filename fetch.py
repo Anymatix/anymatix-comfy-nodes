@@ -1,5 +1,13 @@
 from pathlib import Path
 try:
+    from .anymatix_credentials import huggingface_auth_headers
+except ImportError:
+    try:
+        from anymatix_credentials import huggingface_auth_headers
+    except ImportError:
+        def huggingface_auth_headers(url):
+            return {}
+try:
     from .expunge import delete_file_and_cleanup_dir
 except ImportError:
     # Fallback for testing or standalone execution
@@ -1286,7 +1294,7 @@ class SegmentDownloader:
         
         for attempt in range(max_retries):
             try:
-                headers = {'Range': f'bytes={start}-{end}'}
+                headers = {'Range': f'bytes={start}-{end}', **huggingface_auth_headers(self.url)}
                 with requests.get(self.url, headers=headers, stream=True, timeout=30) as response:
                     check_range_response(response.status_code, response.headers.get('Content-Range'), start, end)
                         
@@ -1544,7 +1552,8 @@ class DownloadUrl:
         async with self._refreshing:
             if self.current != stale:
                 return  # another segment already resolved it again
-            async with session.head(self.source, allow_redirects=True) as response:
+            async with session.head(self.source, allow_redirects=True,
+                                    headers=huggingface_auth_headers(self.source)) as response:
                 response.raise_for_status()
                 self.current = str(response.url)
             print(f"[ANYMATIX DOWNLOAD] The signed address was refused; resolved {redact_url(self.source)} again")
@@ -1611,8 +1620,8 @@ async def fetch_async_segment(session, url: str, start: int, end: int,
     if not part_path:
         raise ValueError("fetch_async_segment needs the part file to write into")
 
-    headers = {'Range': f'bytes={start}-{end}'}
     address = url.current if isinstance(url, DownloadUrl) else url
+    headers = {'Range': f'bytes={start}-{end}', **huggingface_auth_headers(address)}
 
     async with session.get(address, headers=headers) as response:
         if response.status in (401, 403) and isinstance(url, DownloadUrl) and address != url.source:
@@ -2137,7 +2146,10 @@ def resolve_for_ranges(url: str) -> Tuple[bool, Optional[int], str]:
     # is never read: a server that ignores the range (a cold B2 file) starts
     # sending the whole file, and closing the response drops it.
     try:
-        with requests.get(url, headers={'Range': 'bytes=0-0'}, stream=True, allow_redirects=True,
+        # A gated Hugging Face file answers 401 without the token; the
+        # header goes to the Hub only, never to the CDN it redirects to.
+        with requests.get(url, headers={'Range': 'bytes=0-0', **huggingface_auth_headers(url)}, stream=True,
+                          allow_redirects=True,
                           timeout=(DOWNLOAD_CONNECT_SECONDS, DOWNLOAD_STALL_SECONDS)) as response:
             response.raise_for_status()
             final_url = response.url
@@ -2867,6 +2879,12 @@ def _download_file(url, dir, callback: Optional[Callable[[int, Optional[int]], N
     data = {"url": url}
 
     with requests.Session() as session:
+        # A gated Hugging Face model needs the user's token on every request
+        # this session makes to the Hub (headers, probe, stream). requests
+        # drops it on the redirect to the CDN, whose signed url needs none.
+        hub_auth = huggingface_auth_headers(url)
+        if hub_auth:
+            session.headers.update(hub_auth)
 
         loaded = None
         if (os.path.exists(store_path)):

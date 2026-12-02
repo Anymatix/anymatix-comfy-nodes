@@ -25,8 +25,14 @@ from urllib.parse import urlparse
 
 _lock = threading.Lock()
 _civitai_token = ""
+_huggingface_token = ""
 
 CIVITAI_DOWNLOAD_HOSTS = ("civitai.com", "civitai.red")
+
+# Where a Hugging Face token is sent: the Hub itself, never the CDN it
+# redirects to. requests drops `Authorization` on a redirect to another host,
+# and the CDN's signed url needs none.
+HUGGINGFACE_HOSTS = ("huggingface.co", "hf.co")
 
 
 def set_civitai_token(token) -> None:
@@ -40,6 +46,45 @@ def set_civitai_token(token) -> None:
 def has_civitai_token() -> bool:
     with _lock:
         return _civitai_token != ""
+
+
+def set_huggingface_token(token) -> None:
+    """Replace the Hugging Face token. Anything that is not a non-empty string clears it.
+
+    Sent by the app beside the Civitai key, in the same body of
+    `POST /anymatix/credentials`, for gated Hugging Face downloads.
+    """
+    global _huggingface_token
+    value = token.strip() if isinstance(token, str) else ""
+    with _lock:
+        _huggingface_token = value
+
+
+def has_huggingface_token() -> bool:
+    with _lock:
+        return _huggingface_token != ""
+
+
+def _is_huggingface_host(host: str) -> bool:
+    host = (host or "").lower()
+    return any(host == h or host.endswith("." + h) for h in HUGGINGFACE_HOSTS)
+
+
+def huggingface_auth_headers(url) -> dict:
+    """`{"Authorization": "Bearer <token>"}` for a Hugging Face Hub url when a token is set; `{}` otherwise.
+
+    A header, never a query pair: the Hub reads no token from the url, and a
+    url is what ends up in sidecars, logs and error messages.
+    """
+    try:
+        host = urlparse(str(url or "")).hostname or ""
+    except Exception:
+        return {}
+    if not _is_huggingface_host(host):
+        return {}
+    with _lock:
+        token = _huggingface_token
+    return {"Authorization": f"Bearer {token}"} if token else {}
 
 
 def civitai_auth_tail(url) -> Optional[str]:
@@ -86,9 +131,10 @@ def redact_secrets(text) -> str:
     """
     out = _URL_SECRET.sub(r"\1<redacted>", str(text))
     with _lock:
-        token = _civitai_token
-    if token:
-        out = out.replace(token, "<redacted>")
+        tokens = (_civitai_token, _huggingface_token)
+    for token in tokens:
+        if token:
+            out = out.replace(token, "<redacted>")
     return out
 
 
