@@ -14,32 +14,96 @@ never written to disk, never printed, and there is no route that reads it back.
 The fetchers ask `civitai_auth_tail(url)` for the query tail they used to read
 off their input, so the effective url -- and the sidecar named after it -- is
 exactly what it was.
+
+ONE KEY PER CLIENT, NOT ONE PER PROCESS. Every app attached to the same
+machine shares this engine, and each one pushes its key -- or an empty one --
+before its own downloads and prompts. With a single slot, an app without a key
+cleared the other app's key between its push and its download, and that
+download failed with a Civitai 401 (anymatix bug "Two apps attached to one
+SSH machine share one Civitai key", 2026-12-02). So the key is held per
+`client_id`, the id the app's prompts and websocket already carry:
+
+- a push names its client, and an empty key clears only that client's;
+- a prompt's fetcher reads the key of the client whose prompt is executing
+  (ComfyUI sets `PromptServer.instance.client_id` from the prompt's
+  `extra_data` for the length of its execution);
+- a prefetch runs on its own thread inside `acting_for(client)`, the client
+  that asked for it.
+
+A push with no client (an app from before this change) fills the shared slot,
+which is also what a lookup with no client, or for a client that never
+pushed, reads: an old app keeps working exactly as before.
 """
 
+import contextlib
 import functools
 import re
 import threading
 import traceback
-from typing import Optional
+from typing import Callable, Optional
 from urllib.parse import urlparse
 
 _lock = threading.Lock()
-_civitai_token = ""
+SHARED = ""
+"""client_id -> key. `SHARED` is the slot of a push that names no client."""
+_civitai_tokens: dict = {}
+_acting = threading.local()
+_executing_client: Callable[[], Optional[str]] = lambda: None
 
 CIVITAI_DOWNLOAD_HOSTS = ("civitai.com", "civitai.red")
 
 
-def set_civitai_token(token) -> None:
-    """Replace the key. Anything that is not a non-empty string clears it."""
-    global _civitai_token
+def _client_key(client) -> str:
+    return client.strip() if isinstance(client, str) and 0 < len(client.strip()) <= 128 else SHARED
+
+
+def set_civitai_token(token, client=None) -> None:
+    """Replace `client`'s key. Anything that is not a non-empty string clears it -- that client's only."""
     value = token.strip() if isinstance(token, str) else ""
+    key = _client_key(client)
     with _lock:
-        _civitai_token = value
+        if value:
+            _civitai_tokens[key] = value
+        else:
+            _civitai_tokens.pop(key, None)
 
 
-def has_civitai_token() -> bool:
+def has_civitai_token(client=None) -> bool:
     with _lock:
-        return _civitai_token != ""
+        return _client_key(client) in _civitai_tokens
+
+
+def set_executing_client_resolver(resolver: Callable[[], Optional[str]]) -> None:
+    """How to read the client of the prompt executing now (the pack's `__init__` wires ComfyUI's)."""
+    global _executing_client
+    _executing_client = resolver
+
+
+@contextlib.contextmanager
+def acting_for(client):
+    """Downloads on this thread use `client`'s key (a prefetch's own thread)."""
+    before = getattr(_acting, "client", None)
+    _acting.client = _client_key(client)
+    try:
+        yield
+    finally:
+        _acting.client = before
+
+
+def _current_client() -> str:
+    acting = getattr(_acting, "client", None)
+    if acting is not None:
+        return acting
+    try:
+        return _client_key(_executing_client())
+    except Exception:
+        return SHARED
+
+
+def _current_token() -> str:
+    client = _current_client()
+    with _lock:
+        return _civitai_tokens.get(client) or _civitai_tokens.get(SHARED, "")
 
 
 def civitai_auth_tail(url) -> Optional[str]:
@@ -54,8 +118,7 @@ def civitai_auth_tail(url) -> Optional[str]:
         return None
     if host not in CIVITAI_DOWNLOAD_HOSTS:
         return None
-    with _lock:
-        token = _civitai_token
+    token = _current_token()
     return f"token={token}" if token else None
 
 
@@ -78,7 +141,7 @@ _URL_SECRET = re.compile(r"([?&](?:token|api_key|apikey|access_token)=)[^&\s\"'#
 
 
 def redact_secrets(text) -> str:
-    """`text` with every url credential pair, and the current key, masked.
+    """`text` with every url credential pair, and every key held, masked.
 
     A failed download's exception names the url it asked for -- requests says
     "401 Client Error: Unauthorized for url: ...?token=<key>" -- and ComfyUI
@@ -86,8 +149,8 @@ def redact_secrets(text) -> str:
     """
     out = _URL_SECRET.sub(r"\1<redacted>", str(text))
     with _lock:
-        token = _civitai_token
-    if token:
+        held = [t for t in _civitai_tokens.values() if t]
+    for token in held:
         out = out.replace(token, "<redacted>")
     return out
 

@@ -16,7 +16,14 @@ import threading
 from server import PromptServer
 import app
 from .fetch import pick_durable_dir
-from .anymatix_credentials import has_civitai_token, redact_secrets, set_civitai_token, strip_url_token
+from .anymatix_credentials import (
+    acting_for,
+    has_civitai_token,
+    redact_secrets,
+    set_civitai_token,
+    set_executing_client_resolver,
+    strip_url_token,
+)
 from . import anymatix_prefetch
 
 from .anymatix_checkpoint_fetcher import (
@@ -615,29 +622,39 @@ _start_heartbeat_side_channel()
 _journal("boot", host=socket.gethostname())
 
 
+# The prompt executing now says whose key its fetchers use: ComfyUI sets
+# `client_id` from the prompt's extra_data for the length of its execution.
+set_executing_client_resolver(lambda: getattr(PromptServer.instance, "client_id", None))
+
+
 @routes.post("/anymatix/credentials")
 async def receive_credentials(request):
     """The user's Civitai key, out of band: never a node input.
 
-    Body `{"civitai": "<key>"}`; an empty or missing value clears it. Held in
-    this process's memory only (`anymatix_credentials.py`); nothing is printed,
-    nothing is written, and no route reads it back -- the answer says only
-    whether a key is now held.
+    Body `{"civitai": "<key>", "client_id": "<the app's client id>"}`; an
+    empty or missing value clears that client's key only, and a body with no
+    `client_id` is the shared slot an older app uses. Held in this process's
+    memory only (`anymatix_credentials.py`); nothing is printed, nothing is
+    written, and no route reads it back -- the answer says only whether this
+    client now holds a key.
     """
     try:
         data = await request.json()
     except Exception:
         return web.json_response({"status": "error", "error": "body is not JSON"}, status=400)
-    set_civitai_token(data.get("civitai") if isinstance(data, dict) else None)
-    return web.json_response({"status": "ok", "civitai": has_civitai_token()})
+    data = data if isinstance(data, dict) else {}
+    client = data.get("client_id")
+    set_civitai_token(data.get("civitai"), client)
+    return web.json_response({"status": "ok", "civitai": has_civitai_token(client)})
 
 
 @routes.post("/anymatix/prefetch")
 async def serve_prefetch(request):
     """Download one model OUTSIDE the prompt queue (`anymatix_prefetch.py`).
 
-    Body `{"url": {"url": ..., "type": ...}, "id": "<client-chosen id>"}` --
-    the same `url` input an `AnymatixFetcher` node takes. Answers at once with
+    Body `{"url": {"url": ..., "type": ...}, "id": "<client-chosen id>",
+    "client_id": "<the app's client id>"}` -- the same `url` input an
+    `AnymatixFetcher` node takes; the download uses that client's Civitai key. Answers at once with
     the prefetch's id and whether it JOINED a download of the same file that
     was already running (then the id is that one's, not the one asked for).
     Progress arrives on the websocket as `anymatix.fetch_phase` with that id
@@ -668,9 +685,15 @@ async def serve_prefetch(request):
         print(f"[ANYMATIX PREFETCH] {p.id} {p.state}")
         server.send_sync("anymatix.prefetch_done", message)
 
+    client = data.get("client_id")
+
+    def fetch(u):
+        with acting_for(client):
+            return AnymatixFetcher().download_model(u)
+
     p, joined = anymatix_prefetch.start(
         url,
-        lambda u: AnymatixFetcher().download_model(u),
+        fetch,
         on_end,
         anymatix_prefetch.prefetch_key(url, strip_url_token),
         wanted,
