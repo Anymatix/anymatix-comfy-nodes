@@ -56,9 +56,9 @@ except Exception:
         # Provide a helpful error when import truly fails
         raise
 try:
-    from .anymatix_credentials import civitai_auth_tail, redact_secrets, secrets_redacted, strip_url_token
+    from .anymatix_credentials import civitai_auth_tail, huggingface_auth_headers, redact_secrets, secrets_redacted, strip_url_token
 except Exception:
-    from anymatix_credentials import civitai_auth_tail, redact_secrets, secrets_redacted, strip_url_token
+    from anymatix_credentials import civitai_auth_tail, huggingface_auth_headers, redact_secrets, secrets_redacted, strip_url_token
 try:
     from . import anymatix_prefetch
 except ImportError:
@@ -1291,7 +1291,7 @@ def _destination_path_for_dwpose_aux_url(base_url: str, root: str, nested: bool 
 def _stream_download_url_to_path(url: str, dest_path: str, progress_callback) -> None:
     os.makedirs(os.path.dirname(dest_path), exist_ok=True)
     tmp_path = dest_path + ".part"
-    with requests.get(url, stream=True, timeout=600) as r:
+    with requests.get(url, headers=huggingface_auth_headers(url), stream=True, timeout=600) as r:
         r.raise_for_status()
         total = int(r.headers.get("content-length") or 0)
         done = 0

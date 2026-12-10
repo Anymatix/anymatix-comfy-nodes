@@ -19,9 +19,11 @@ from .fetch import pick_durable_dir
 from .anymatix_credentials import (
     acting_for,
     has_civitai_token,
+    has_huggingface_token,
     redact_secrets,
     set_civitai_token,
     set_executing_client_resolver,
+    set_huggingface_token,
     strip_url_token,
 )
 from . import anymatix_prefetch
@@ -629,14 +631,16 @@ set_executing_client_resolver(lambda: getattr(PromptServer.instance, "client_id"
 
 @routes.post("/anymatix/credentials")
 async def receive_credentials(request):
-    """The user's Civitai key, out of band: never a node input.
+    """The user's Civitai key and Hugging Face token, out of band: never a node input.
 
-    Body `{"civitai": "<key>", "client_id": "<the app's client id>"}`; an
-    empty or missing value clears that client's key only, and a body with no
-    `client_id` is the shared slot an older app uses. Held in this process's
-    memory only (`anymatix_credentials.py`); nothing is printed, nothing is
-    written, and no route reads it back -- the answer says only whether this
-    client now holds a key.
+    Body `{"civitai": "<key>", "huggingface": "<token>", "client_id": "<the
+    app's client id>"}`; an empty or missing value clears it -- for the Civitai
+    key, that client's key only, and a body with no `client_id` is the shared
+    slot an older app uses; the Hugging Face token is one per process. Held in
+    this process's memory only (`anymatix_credentials.py`); nothing is printed,
+    nothing is written, and no route reads it back -- the answer says only
+    whether this client now holds a Civitai key and whether a Hugging Face
+    token is held.
     """
     try:
         data = await request.json()
@@ -645,7 +649,10 @@ async def receive_credentials(request):
     data = data if isinstance(data, dict) else {}
     client = data.get("client_id")
     set_civitai_token(data.get("civitai"), client)
-    return web.json_response({"status": "ok", "civitai": has_civitai_token(client)})
+    set_huggingface_token(data.get("huggingface"))
+    return web.json_response(
+        {"status": "ok", "civitai": has_civitai_token(client), "huggingface": has_huggingface_token()}
+    )
 
 
 @routes.post("/anymatix/prefetch")
