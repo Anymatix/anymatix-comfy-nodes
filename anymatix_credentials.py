@@ -33,9 +33,18 @@ SSH machine share one Civitai key", 2026-12-02). So the key is held per
 A push with no client (an app from before this change) fills the shared slot,
 which is also what a lookup with no client, or for a client that never
 pushed, reads: an old app keeps working exactly as before.
+
+THE HUGGING FACE TOKEN IS HELD THE SAME WAY, for the same reason (anymatix bug
+"Two apps on one SSH machine share one Hugging Face token", 2026-12-10): one
+token per `client_id`, read for the client resolved exactly as above. Unlike
+the Civitai tail, which is read once before a download starts, the Hub header
+is read again on the download's own worker threads (segments, the parallel
+download's event loop), so the acting client is a context variable and the
+fetcher hands its context to every thread it starts.
 """
 
 import contextlib
+import contextvars
 import functools
 import re
 import threading
@@ -47,9 +56,10 @@ _lock = threading.Lock()
 SHARED = ""
 """client_id -> key. `SHARED` is the slot of a push that names no client."""
 _civitai_tokens: dict = {}
-_acting = threading.local()
+_huggingface_tokens: dict = {}
+"""client_id -> Hugging Face token, slots as for `_civitai_tokens`."""
+_acting: contextvars.ContextVar = contextvars.ContextVar("anymatix_acting_client", default=None)
 _executing_client: Callable[[], Optional[str]] = lambda: None
-_huggingface_token = ""
 
 CIVITAI_DOWNLOAD_HOSTS = ("civitai.com", "civitai.red")
 
@@ -88,16 +98,15 @@ def set_executing_client_resolver(resolver: Callable[[], Optional[str]]) -> None
 @contextlib.contextmanager
 def acting_for(client):
     """Downloads on this thread use `client`'s key (a prefetch's own thread)."""
-    before = getattr(_acting, "client", None)
-    _acting.client = _client_key(client)
+    reset = _acting.set(_client_key(client))
     try:
         yield
     finally:
-        _acting.client = before
+        _acting.reset(reset)
 
 
 def _current_client() -> str:
-    acting = getattr(_acting, "client", None)
+    acting = _acting.get()
     if acting is not None:
         return acting
     try:
@@ -112,21 +121,24 @@ def _current_token() -> str:
         return _civitai_tokens.get(client) or _civitai_tokens.get(SHARED, "")
 
 
-def set_huggingface_token(token) -> None:
-    """Replace the Hugging Face token. Anything that is not a non-empty string clears it.
+def set_huggingface_token(token, client=None) -> None:
+    """Replace `client`'s Hugging Face token. Anything that is not a non-empty string clears it -- that client's only.
 
     Sent by the app beside the Civitai key, in the same body of
     `POST /anymatix/credentials`, for gated Hugging Face downloads.
     """
-    global _huggingface_token
     value = token.strip() if isinstance(token, str) else ""
+    key = _client_key(client)
     with _lock:
-        _huggingface_token = value
+        if value:
+            _huggingface_tokens[key] = value
+        else:
+            _huggingface_tokens.pop(key, None)
 
 
-def has_huggingface_token() -> bool:
+def has_huggingface_token(client=None) -> bool:
     with _lock:
-        return _huggingface_token != ""
+        return _client_key(client) in _huggingface_tokens
 
 
 def _is_huggingface_host(host: str) -> bool:
@@ -146,8 +158,9 @@ def huggingface_auth_headers(url) -> dict:
         return {}
     if not _is_huggingface_host(host):
         return {}
+    client = _current_client()
     with _lock:
-        token = _huggingface_token
+        token = _huggingface_tokens.get(client) or _huggingface_tokens.get(SHARED, "")
     return {"Authorization": f"Bearer {token}"} if token else {}
 
 
@@ -195,7 +208,7 @@ def redact_secrets(text) -> str:
     out = _URL_SECRET.sub(r"\1<redacted>", str(text))
     with _lock:
         held = [t for t in _civitai_tokens.values() if t]
-        held.append(_huggingface_token)
+        held += [t for t in _huggingface_tokens.values() if t]
     for token in held:
         if token:
             out = out.replace(token, "<redacted>")

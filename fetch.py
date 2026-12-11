@@ -92,6 +92,7 @@ def check_interrupted():
 import hashlib
 import json
 import os
+import contextvars
 import re
 import threading
 import time
@@ -1379,9 +1380,13 @@ class SegmentDownloader:
             # Use ThreadPoolExecutor for optimal thread management
             with ThreadPoolExecutor(max_workers=self.max_connections, 
                                   thread_name_prefix="download_segment") as executor:
-                # Submit all segment download tasks
+                # Submit all segment download tasks. Each runs in a copy of
+                # this thread's context: it carries the client whose
+                # Hugging Face token the segment's requests use
+                # (`anymatix_credentials.acting_for`, a prefetch's).
                 futures = {
-                    executor.submit(self._download_segment_sync, seg_id, start, end): (seg_id, start, end)
+                    executor.submit(contextvars.copy_context().run,
+                                    self._download_segment_sync, seg_id, start, end): (seg_id, start, end)
                     for seg_id, start, end in segments
                 }
                 
@@ -2093,7 +2098,10 @@ def probe_range(final_url: str, label: str = "") -> Optional[bool]:
     """
     for warmup in range(len(RANGE_WARMUP_PAUSES) + 1):
         try:
-            with requests.get(final_url, headers={'Range': 'bytes=0-0'}, stream=True,
+            # A Hub that serves the file itself (no CDN redirect) answers a
+            # gated file 401 without the token; anywhere else this adds nothing.
+            with requests.get(final_url, headers={'Range': 'bytes=0-0', **huggingface_auth_headers(final_url)},
+                              stream=True,
                               timeout=(DOWNLOAD_CONNECT_SECONDS, DOWNLOAD_STALL_SECONDS),
                               allow_redirects=False) as response:
                 status = response.status_code
@@ -2241,7 +2249,10 @@ def fetch_parallel(url: str, file_path: str, callback: Optional[Callable[[int, O
                 except BaseException as e:
                     outcome.append(e)
 
-            t = threading.Thread(target=_runner, name="anymatix-parallel-download")
+            # In this thread's context: the client whose Hugging Face token
+            # the segments send (`anymatix_credentials.acting_for`).
+            t = threading.Thread(target=contextvars.copy_context().run, args=(_runner,),
+                                 name="anymatix-parallel-download")
             t.start()
             # STOP REACHES THE DOWNLOAD. A bare `t.join()` left this node deaf
             # to ComfyUI's interrupt for as long as the transfer lasted — and

@@ -634,13 +634,12 @@ async def receive_credentials(request):
     """The user's Civitai key and Hugging Face token, out of band: never a node input.
 
     Body `{"civitai": "<key>", "huggingface": "<token>", "client_id": "<the
-    app's client id>"}`; an empty or missing value clears it -- for the Civitai
-    key, that client's key only, and a body with no `client_id` is the shared
-    slot an older app uses; the Hugging Face token is one per process. Held in
-    this process's memory only (`anymatix_credentials.py`); nothing is printed,
-    nothing is written, and no route reads it back -- the answer says only
-    whether this client now holds a Civitai key and whether a Hugging Face
-    token is held.
+    app's client id>"}`; an empty or missing value clears it -- that client's
+    only, for both, and a body with no `client_id` is the shared slot an older
+    app uses. Held in this process's memory only (`anymatix_credentials.py`);
+    nothing is printed, nothing is written, and no route reads it back -- the
+    answer says only whether this client now holds a Civitai key and a Hugging
+    Face token.
     """
     try:
         data = await request.json()
@@ -649,9 +648,9 @@ async def receive_credentials(request):
     data = data if isinstance(data, dict) else {}
     client = data.get("client_id")
     set_civitai_token(data.get("civitai"), client)
-    set_huggingface_token(data.get("huggingface"))
+    set_huggingface_token(data.get("huggingface"), client)
     return web.json_response(
-        {"status": "ok", "civitai": has_civitai_token(client), "huggingface": has_huggingface_token()}
+        {"status": "ok", "civitai": has_civitai_token(client), "huggingface": has_huggingface_token(client)}
     )
 
 
@@ -661,7 +660,7 @@ async def serve_prefetch(request):
 
     Body `{"url": {"url": ..., "type": ...}, "id": "<client-chosen id>",
     "client_id": "<the app's client id>"}` -- the same `url` input an
-    `AnymatixFetcher` node takes; the download uses that client's Civitai key. Answers at once with
+    `AnymatixFetcher` node takes; the download uses that client's Civitai key and Hugging Face token. Answers at once with
     the prefetch's id and whether it JOINED a download of the same file that
     was already running (then the id is that one's, not the one asked for).
     Progress arrives on the websocket as `anymatix.fetch_phase` with that id
