@@ -67,6 +67,7 @@ from .anymatix_load_image_batch import AnymatixLoadImageBatch
 from .anymatix_ltx_resize import AnymatixLTXResizeToClosestValidSize
 from .anymatix_ltx_guides import AnymatixAddGuides
 from .anymatix_h3_guides import AnymatixH3AddGuides
+from .anymatix_alpha_anything import AnymatixAlphaAnythingDecode, AnymatixAlphaAnythingLora
 from .anymatix_media_length import AnymatixAudioDuration, AnymatixFrameCount
 from .anymatix_save_animated_mp4 import AnymatixSaveAnimatedMP4
 from .anymatix_save_audio import AnymatixSaveAudio
@@ -94,6 +95,8 @@ NODE_CLASS_MAPPINGS = {
     "AnymatixImageSave": Anymatix_Image_Save,
     "AnymatixUpscaleModelLoader": AnymatixUpscaleModelLoader,
     "AnymatixLoadBackgroundRemovalModel": AnymatixLoadBackgroundRemovalModel,
+    "AnymatixAlphaAnythingLora": AnymatixAlphaAnythingLora,
+    "AnymatixAlphaAnythingDecode": AnymatixAlphaAnythingDecode,
     "AnymatixMaskImage": AnymatixMaskImage,
     "AnymatixCLIPLoader": AnymatixCLIPLoader,
     "AnymatixUNETLoader": AnymatixUNETLoader,
@@ -140,6 +143,8 @@ NODE_DISPLAY_NAME_MAPPINGS = {
     "AnymatixImageSave": "Anymatix Image Save",
     "AnymatixUpscaleModelLoader": "Anymatix Upscale Model Loader",
     "AnymatixLoadBackgroundRemovalModel": "Anymatix Load Background Removal Model",
+    "AnymatixAlphaAnythingLora": "Anymatix AlphaAnything LoRA",
+    "AnymatixAlphaAnythingDecode": "Anymatix AlphaAnything Decode (RGBA)",
     "AnymatixMaskImage": "Anymatix Mask Image",
     "AnymatixCLIPLoader": "Anymatix CLIP Loader",
     "AnymatixUNETLoader": "Anymatix UNET Loader",

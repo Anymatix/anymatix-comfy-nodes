@@ -991,6 +991,10 @@ class AnymatixLoadBackgroundRemovalModel:
     reach it. This twin takes the path the fetcher returns, as
     AnymatixUpscaleModelLoader does, and loads it with the same call the core
     node makes (`comfy.bg_removal_model.load`), keeping its error message.
+
+    BEN3 weights are recognised by their own keys and built by
+    anymatix_ben3.py into the same shape (`encode_image`), so core
+    RemoveBackground applies either model.
     """
 
     @classmethod
@@ -1002,14 +1006,18 @@ class AnymatixLoadBackgroundRemovalModel:
     FUNCTION = "load_model"
 
     CATEGORY = "Anymatix"
-    DESCRIPTION = "Loads a background removal model (BiRefNet) from a fetched file"
+    DESCRIPTION = "Loads a background removal model (BiRefNet or BEN3) from a fetched file"
 
     def load_model(self, bg_removal_name):
-        from comfy.bg_removal_model import load
+        from comfy.bg_removal_model import load_background_removal_model
+        from .anymatix_ben3 import Ben3BackgroundRemoval, is_ben3_state_dict
 
         model_path = bg_removal_name
         verify_model_file_exists(model_path, "background removal model")
-        bg = load(model_path)
+        sd = comfy.utils.load_torch_file(model_path)
+        if is_ben3_state_dict(sd):
+            return (Ben3BackgroundRemoval(sd),)
+        bg = load_background_removal_model(sd)
         if bg is None:
             raise RuntimeError("ERROR: background model file is invalid and does not contain a valid background removal model.")
         return (bg,)
