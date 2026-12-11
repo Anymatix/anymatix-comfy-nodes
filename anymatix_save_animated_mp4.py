@@ -8,9 +8,13 @@ import sys
 
 from .anymatix_output_formats import (
     VIDEO_PRESETS,
+    require_video_color_space,
     video_allows_hardware_encoder,
     video_codec_args,
     video_container,
+    video_filter_args,
+    video_frame_bytes,
+    video_input_pix_fmt,
 )
 from .anymatix_ai_disclosure import ffmpeg_metadata_args, mark_file
 from .anymatix_c2pa import sign_file
@@ -159,6 +163,10 @@ class AnymatixSaveAnimatedMP4:
             f"output_path={output_path!r} filename_prefix={filename_prefix!r} quality={quality!r} "
             f"ffmpeg_available={FFMPEG_AVAILABLE} comfy_output_root={folder_paths.get_output_directory()!r}",
         )
+        # An HDR rung refuses a VIDEO that does not say it holds HDR values,
+        # before any frame is decoded or encoded.
+        require_video_color_space(quality, video.get_color_space())
+
         # Extract components from VIDEO object
         components = video.get_components()
         images = components.images
@@ -321,7 +329,7 @@ class AnymatixSaveAnimatedMP4:
                     '-f', 'rawvideo',
                     '-vcodec', 'rawvideo',
                     '-s', f'{width}x{height}',
-                    '-pix_fmt', 'rgb24',
+                    '-pix_fmt', video_input_pix_fmt(quality),
                     '-r', str(fps),
                     '-i', '-',
                 ]
@@ -329,6 +337,7 @@ class AnymatixSaveAnimatedMP4:
                 if audio_file_path is not None:
                     ffmpeg_cmd.extend(['-i', audio_file_path])
 
+                ffmpeg_cmd.extend(video_filter_args(quality))
                 ffmpeg_cmd.extend([
                     '-sws_flags', 'lanczos+accurate_rnd+full_chroma_int',
                     '-pix_fmt', preset['pix_fmt'],
@@ -420,9 +429,7 @@ class AnymatixSaveAnimatedMP4:
                                     encoder=encoder_candidate['name'],
                                 )
                             )
-                        _arr = np.clip(_arr, 0.0, 1.0)
-                        img_np = np.rint(255.0 * _arr).astype(np.uint8)
-                        process.stdin.write(img_np.tobytes())
+                        process.stdin.write(video_frame_bytes(_arr, quality))
                         pbar.update(1)
 
                     process.stdin.close()

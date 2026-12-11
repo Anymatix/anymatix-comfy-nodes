@@ -399,3 +399,85 @@ def test_hdr_avif_refuses_alpha_rather_than_dropping_it(tmp_path):
 def test_an_unknown_colour_space_raises(tmp_path):
     with pytest.raises(RuntimeError, match="No such colour space"):
         write_image(a_gradient(), str(tmp_path / "x.avif"), extension="avif", color_space="P3")
+
+
+# ------------------------------------------------------- HDR video (HLG) ----
+#
+# The SDR to HDR Video card's rung. What it must never do is write a file
+# labelled HDR that holds something else, or an 8-bit picture under a 10-bit
+# name: so the stream is encoded the way the save node encodes it (16-bit RGB
+# in, the BT.2020 matrix, the rung's own arguments) and read back.
+
+require_video_color_space = _MODULE.require_video_color_space
+video_color_space = _MODULE.video_color_space
+video_input_pix_fmt = _MODULE.video_input_pix_fmt
+video_frame_bytes = _MODULE.video_frame_bytes
+video_filter_args = _MODULE.video_filter_args
+
+
+def _encode_like_the_save_node(tmp_path, rung, frames=3, size=(64, 48)):
+    import subprocess
+
+    exe = _ffmpeg()
+    width, height = size
+    out = str(tmp_path / f"clip.{video_container(rung)}")
+    command = (
+        [exe, "-y", "-f", "rawvideo", "-vcodec", "rawvideo",
+         "-s", f"{width}x{height}", "-pix_fmt", video_input_pix_fmt(rung), "-r", "24", "-i", "-"]
+        + video_filter_args(rung)
+        + ["-pix_fmt", VIDEO_PRESETS[rung]["pix_fmt"]]
+        + video_codec_args(rung)
+        + [out]
+    )
+    ramp = np.linspace(0.0, 1.0, width, dtype=np.float32)
+    frame = np.repeat(np.repeat(ramp[None, :, None], height, axis=0), 3, axis=2)
+    payload = b"".join(video_frame_bytes(frame, rung) for _ in range(frames))
+    done = subprocess.run(command, input=payload, capture_output=True)
+    assert done.returncode == 0, done.stderr.decode(errors="replace")[-1500:]
+    return out
+
+
+def test_hlg_video_declares_bt2020_hlg_at_ten_bits_in_an_mp4(tmp_path):
+    av = pytest.importorskip("av")
+    path = _encode_like_the_save_node(tmp_path, "h265_hlg")
+    assert path.endswith(".mp4")
+    with av.open(path) as container:
+        stream = container.streams.video[0]
+        context = stream.codec_context
+        frame = next(container.decode(stream))
+        assert context.name == "hevc"
+        assert frame.format.name.startswith("yuv420p10")
+        # ITU-T H.273: primaries 9 = BT.2020, transfer 18 = ARIB STD-B67 (HLG),
+        # matrix 9 = BT.2020 non-constant luminance.
+        assert (int(context.color_primaries), int(context.color_trc), int(context.colorspace)) == (9, 18, 9)
+
+
+def test_only_the_hlg_rung_is_hdr():
+    assert video_color_space("h265_hlg") == "HDR"
+    for rung in VIDEO_PRESETS:
+        if rung != "h265_hlg":
+            assert video_color_space(rung) == "sRGB"
+            assert video_input_pix_fmt(rung) == "rgb24"
+            assert video_filter_args(rung) == []
+    assert video_input_pix_fmt("h265_hlg") == "rgb48le"
+
+
+def test_hdr_frames_are_piped_at_sixteen_bits():
+    frame = np.array([[[0.0, 0.5, 1.0]]], dtype=np.float32)
+    raw = np.frombuffer(video_frame_bytes(frame, "h265_hlg"), dtype="<u2")
+    assert raw.tolist() == [0, 32768, 65535]
+    eight = np.frombuffer(video_frame_bytes(frame, "high_quality"), dtype=np.uint8)
+    assert eight.tolist() == [0, 128, 255]
+
+
+@pytest.mark.parametrize("declared", ["sRGB", "auto", "HDR PQ"])
+def test_the_hlg_rung_refuses_a_video_that_is_not_hlg(declared):
+    with pytest.raises(RuntimeError, match="writes HDR video"):
+        require_video_color_space("h265_hlg", declared)
+
+
+def test_the_hlg_rung_takes_an_hlg_video_and_srgb_rungs_take_anything():
+    require_video_color_space("h265_hlg", "HDR")
+    for declared in ("sRGB", "auto", "HDR", "HDR PQ"):
+        require_video_color_space("h264-crf23", declared)
+        require_video_color_space("h265_crf24", declared)

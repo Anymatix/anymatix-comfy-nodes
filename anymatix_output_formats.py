@@ -407,7 +407,88 @@ VIDEO_PRESETS = {
         "container": "mp4",
         "extra": ["-crf", "24", "-preset", "medium", "-tag:v", "hvc1"],
     },
+    # The SDR to HDR Video card's output: H.265 Main 10 with BT.2020 primaries,
+    # the HLG transfer and the BT.2020 non-constant-luminance matrix declared in
+    # the stream (x265's VUI) AND in the container, so a player decodes it as
+    # HDR. The frames it receives are already HLG on Rec.2020 (ComfyUI's
+    # `ImageSDRToHDR`, then `CreateVideo` with color_space HDR): nothing here
+    # converts colour, it only states what the values are. See
+    # `video_color_space`, `video_filter_args` and `video_input_pix_fmt`.
+    "h265_hlg": {
+        "codec": "libx265",
+        "pix_fmt": "yuv420p10le",
+        "container": "mp4",
+        "color_space": "HDR",
+        "extra": [
+            "-crf", "22", "-preset", "medium", "-tag:v", "hvc1",
+            "-x265-params",
+            "colorprim=bt2020:transfer=arib-std-b67:colormatrix=bt2020nc:range=limited",
+            "-color_primaries", "bt2020",
+            "-color_trc", "arib-std-b67",
+            "-colorspace", "bt2020nc",
+            "-color_range", "tv",
+        ],
+    },
 }
+
+
+def video_color_space(quality):
+    """
+    What the pixel values a video rung expects MEAN: `sRGB` for every rung
+    before HDR, `HDR` (BT.2100 HLG) for `h265_hlg`. Same vocabulary as
+    `COLOR_SPACES` and as ComfyUI's VIDEO `get_color_space()`.
+    """
+    preset = VIDEO_PRESETS.get(quality)
+    return preset.get("color_space", "sRGB") if preset else "sRGB"
+
+
+def require_video_color_space(quality, source_color_space):
+    """
+    An HDR rung writes only a VIDEO that says it holds HDR values.
+
+    The rung declares BT.2020 / HLG in the file; frames that are really sRGB
+    would be written labelled HDR and shown wrong while looking like a success.
+    The VIDEO says what it holds (`CreateVideo`'s color_space); a mismatch is a
+    graph error, and the run stops here with the reason. sRGB rungs keep
+    writing whatever they are given, as they always have.
+    """
+    wanted = video_color_space(quality)
+    if wanted == "sRGB":
+        return
+    if source_color_space != wanted:
+        raise RuntimeError(
+            f"The video rung {quality!r} writes {wanted} video, and this VIDEO "
+            f"declares {source_color_space!r}. Make the video with color_space "
+            f"{wanted!r} (CreateVideo), or pick an sRGB rung."
+        )
+
+
+def video_input_pix_fmt(quality):
+    """
+    The raw format the frames are piped to ffmpeg in. 16 bits per channel for
+    an HDR rung: an HLG frame quantised to 8 bits before a 10-bit encode bands
+    in exactly the highlights the card was made to lift.
+    """
+    return "rgb48le" if video_color_space(quality) != "sRGB" else "rgb24"
+
+
+def video_frame_bytes(frame, quality):
+    """One frame (H, W, 3, floats in 0..1) as the bytes `video_input_pix_fmt` names."""
+    frame = np.clip(frame, 0.0, 1.0)
+    if video_input_pix_fmt(quality) == "rgb48le":
+        return np.rint(65535.0 * frame).astype("<u2").tobytes()
+    return np.rint(255.0 * frame).astype(np.uint8).tobytes()
+
+
+def video_filter_args(quality):
+    """
+    The RGB to YUV matrix for an HDR rung. Without it ffmpeg's scaler converts
+    with its default (BT.601) matrix while the stream declares BT.2020, and
+    every colour shifts. sRGB rungs keep the conversion they always had.
+    """
+    if video_color_space(quality) == "HDR":
+        return ["-vf", "scale=out_color_matrix=bt2020:out_range=tv"]
+    return []
 
 
 def video_container(quality):
