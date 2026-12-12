@@ -135,3 +135,87 @@ def test_input_types_are_unchanged():
 def test_refuses_what_is_not_a_list_of_pairs(text, message):
     with pytest.raises(ValueError, match=message):
         parse_keyframes(text)
+
+
+# --- AnymatixAddGuidesEvery: one guide every N frames of a video ------------
+
+every_frames = _MODULE.every_frames
+AnymatixAddGuidesEvery = _MODULE.AnymatixAddGuidesEvery
+
+
+class _Frames:
+    """An IMAGE batch stand-in: `shape[0]` frames, a slice names its frames."""
+
+    def __init__(self, count, first=0):
+        self.shape = (count, 8, 8, 3)
+        self.first = first
+
+    def __getitem__(self, key):
+        return f"frames {self.first + key.start}..{self.first + key.stop - 1}"
+
+
+class _Latent:
+    def __init__(self, frames):
+        self.shape = (1, 128, frames, 8, 8)
+
+    def __add__(self, _guide):
+        # The fake guide appends a frame; the node must have read the length already.
+        return _Latent(self.shape[2] + 1)
+
+
+class _Vae:
+    downscale_index_formula = (8, 32, 32)
+
+
+@pytest.fixture
+def every_calls(monkeypatch, calls):
+    keyframes = {"count": 0}
+
+    def get_keyframe_idxs(cond, latent_shape=None):
+        return None, keyframes["count"]
+
+    sys.modules["comfy_extras.nodes_lt"].get_keyframe_idxs = get_keyframe_idxs
+    return calls, keyframes
+
+
+def test_every_frames_skips_frame_zero_and_stops_at_the_shorter_end():
+    # The reference run: 169 frames, one guide a second at 24 fps.
+    assert every_frames(24, 300, 169) == [24, 48, 72, 96, 120, 144, 168]
+    assert every_frames(24, 100, 169) == [24, 48, 72, 96]
+    assert every_frames(24, 24, 169) == []
+    assert every_frames(1, 4, 4) == [1, 2, 3]
+
+
+@pytest.mark.parametrize("every", [0, -24, 2.5, True, "24"])
+def test_every_frames_refuses_what_is_not_a_positive_count(every):
+    with pytest.raises(ValueError, match="every must be"):
+        every_frames(every, 100, 100)
+
+
+def test_guides_every_nth_source_frame_at_the_same_clip_frame(every_calls):
+    calls, _ = every_calls
+    latent = {"samples": _Latent(22)}  # 22 latent frames = 169 pixel frames
+    AnymatixAddGuidesEvery().add([], [], _Vae(), latent, _Frames(300), 24, 1.0)
+    assert [c[1] for c in calls] == [24, 48, 72, 96, 120, 144, 168]
+    assert [c[0] for c in calls] == [f"frames {f}..{f}" for f in [24, 48, 72, 96, 120, 144, 168]]
+    assert all(c[2] == 1.0 for c in calls)
+
+
+def test_reads_the_clip_length_without_the_guides_already_on_it(every_calls):
+    calls, keyframes = every_calls
+    keyframes["count"] = 7  # a refine pass fed a latent that still carries 7 guide frames
+    AnymatixAddGuidesEvery().add([], [], _Vae(), {"samples": _Latent(29)}, _Frames(300), 24, 1.0)
+    assert [c[1] for c in calls] == [24, 48, 72, 96, 120, 144, 168]
+
+
+def test_preprocesses_every_guide_when_asked(every_calls):
+    calls, _ = every_calls
+    AnymatixAddGuidesEvery().add([], [], _Vae(), {"samples": _Latent(7)}, _Frames(100), 24, 0.5, img_compression=18)
+    assert [c[0] for c in calls] == ["frames 24..24 compressed 18", "frames 48..48 compressed 18"]
+
+
+def test_every_input_types():
+    types_ = AnymatixAddGuidesEvery.INPUT_TYPES()
+    assert list(types_["required"]) == ["positive", "negative", "vae", "latent", "images", "every", "strength"]
+    assert types_["required"]["every"] == ("INT", {"default": 24, "min": 1, "max": 9999})
+    assert list(types_["optional"]) == ["img_compression"]

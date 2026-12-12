@@ -130,3 +130,80 @@ class AnymatixAddGuides:
             if not folder_paths.exists_annotated_filepath(image_name):
                 return f"keyframe picture not on the machine: {image_name}"
         return True
+
+
+def every_frames(every, image_count, pixel_frames):
+    """The frames a guide lands on when one is taken every `every` frames:
+    every, 2*every, ... while the frame exists both in the source (`image_count`
+    pictures) and in the clip (`pixel_frames`). Frame 0 is left out: the card
+    puts the first frame in place itself (LTXVImgToVideoInplace), as the
+    two-stage LTX templates do."""
+    if isinstance(every, bool) or not isinstance(every, int) or every < 1:
+        raise ValueError(f"every must be a whole number of frames, 1 or more: {every!r}")
+    last = min(image_count, pixel_frames) - 1
+    return list(range(every, last + 1, every))
+
+
+class AnymatixAddGuidesEvery:
+    """
+    A KEYFRAME EVERY N FRAMES, TAKEN FROM A VIDEO.
+
+    The dubbing card (Dub a Video) re-renders a speaker with LTX 2.5 and holds
+    the take to the source video by guiding one of its frames every N (24 by
+    default: one a second) in both passes. How many guides that is depends on
+    the length of the source, so a fixed chain of `LTXVAddGuide` nodes cannot
+    express it, and `AnymatixAddGuides` reads files from ComfyUI's input folder,
+    not frames of a batch. This node is `LTXVAddGuide` applied once per frame
+    `every`, `2*every`, ... of `images`, each at the same frame of the clip.
+
+    The clip's length is read from `latent` BEFORE the first guide (guides
+    append latent frames, ComfyUI's `get_keyframe_idxs` counts them), and a
+    source frame past the clip's end, or a clip frame past the source's end,
+    gets no guide.
+    """
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "positive": ("CONDITIONING",),
+                "negative": ("CONDITIONING",),
+                "vae": ("VAE",),
+                "latent": ("LATENT",),
+                "images": ("IMAGE",),
+                "every": ("INT", {"default": 24, "min": 1, "max": 9999}),
+                "strength": ("FLOAT", {"default": 1.0, "min": 0.0, "max": 10.0, "step": 0.01}),
+            },
+            "optional": {
+                "img_compression": ("INT", {"default": 0, "min": 0, "max": 100}),
+            },
+        }
+
+    RETURN_TYPES = ("CONDITIONING", "CONDITIONING", "LATENT")
+    RETURN_NAMES = ("positive", "negative", "latent")
+    FUNCTION = "add"
+    CATEGORY = "Anymatix"
+
+    def add(self, positive, negative, vae, latent, images, every, strength, img_compression=0):
+        from comfy_extras.nodes_lt import LTXVAddGuide, LTXVPreprocess, get_keyframe_idxs
+
+        shape = latent["samples"].shape
+        _, guides_already = get_keyframe_idxs(positive, shape)
+        time_scale = vae.downscale_index_formula[0]
+        pixel_frames = (shape[2] - guides_already - 1) * time_scale + 1
+        for frame in every_frames(every, images.shape[0], pixel_frames):
+            image = images[frame : frame + 1]
+            if img_compression > 0:
+                image = getattr(LTXVPreprocess.execute(image=image, img_compression=img_compression), "result", None)[0]
+            positive, negative, latent = _result(
+                LTXVAddGuide.execute(
+                    positive=positive,
+                    negative=negative,
+                    vae=vae,
+                    latent=latent,
+                    image=image,
+                    frame_idx=frame,
+                    strength=strength,
+                )
+            )
+        return (positive, negative, latent)
