@@ -92,6 +92,7 @@ def check_interrupted():
 import hashlib
 import json
 import os
+import contextlib
 import contextvars
 import re
 import threading
@@ -2731,6 +2732,56 @@ def finalize_download(part: str, file_path: str, expected_size, label: str) -> s
     return file_path
 
 
+# ONE WRITER PER URL, WHOEVER IS ASKING.
+#
+# Two downloads of one url in this process write the same `.part` file. The
+# prefetch registry (`anymatix_prefetch.py`) kept that from happening in one
+# direction only: a fetcher NODE waits for a running prefetch of its file, but
+# a prefetch started while a node was already downloading it had nothing to
+# wait for. Measured on the Linux SSH test machine, 2026-12-19
+# (app tracker `bugs/civitai-model-re-download-inside-run-fails`): a run of a
+# Stable Diffusion 1.5 card was fetching its missing checkpoint inside its
+# prompt when the app asked a prefetch of the same file for the next queued
+# run. The prefetch found the run's half-written part file, "resumed from the
+# 943063040 bytes the parallel attempt left", and both streams appended to
+# it. The prefetch finished first and renamed the part file away, so the run
+# failed with "Download produced no data"; the prefetch's own file then failed
+# its hash, being two streams interleaved.
+#
+# So the rule lives here, below every caller: whoever comes second waits for
+# the first to finish, then asks again, and finds the file on disk. The wait
+# asks the waiting thread's own Stop (`check_interrupted`: ComfyUI's for a
+# node, the prefetch's own for a prefetch), so neither is made deaf by it.
+_download_locks_guard = threading.Lock()
+_download_locks: "dict[str, threading.Lock]" = {}
+DOWNLOAD_LOCK_POLL_SECONDS = 0.5
+
+
+def _download_lock_for(url: str) -> "threading.Lock":
+    """The lock of one url: its base url, never its credentials, as the sidecar is named."""
+    key = hash_string(url)
+    with _download_locks_guard:
+        lock = _download_locks.get(key)
+        if lock is None:
+            lock = _download_locks[key] = threading.Lock()
+        return lock
+
+
+@contextlib.contextmanager
+def _holding_download_lock(url: str):
+    """Hold the url's lock for a `with`, waiting for it with the caller's Stop live."""
+    lock = _download_lock_for(url)
+    if not lock.acquire(blocking=False):
+        print(f"[ANYMATIX DOWNLOAD] {redact_url(url)} is being downloaded by another run "
+              f"or prefetch: waiting for it to finish")
+        while not lock.acquire(timeout=DOWNLOAD_LOCK_POLL_SECONDS):
+            check_interrupted()
+    try:
+        yield
+    finally:
+        lock.release()
+
+
 def download_file(url, dir, callback: Optional[Callable[[int, Optional[int]], None]] = None, expand_info: Optional[Callable[[str], dict | None]] = None, effective_url: Optional[str] = None, redact_append: Optional[str] = None, adopt_dirs: Optional[List[str]] = None, phase: Optional[Callable[[str], None]] = None, safetensors_only: bool = False):
     """Return the path of the model for `url`, fetching it only if the machine
     has not got it — under a name whose extension says how to load it.
@@ -2741,30 +2792,31 @@ def download_file(url, dir, callback: Optional[Callable[[int, Optional[int]], No
     is found.
     """
     fetched = {"here": False}
-    path = ensure_model_extension(_download_file(
-        url, dir, callback=callback, expand_info=expand_info,
-        effective_url=effective_url, redact_append=redact_append,
-        adopt_dirs=adopt_dirs, phase=phase,
-        safetensors_only=safetensors_only, fetched=fetched,
-    ))
-    if safetensors_only:
-        # THE WHOLE HEADER, ON DISK, BEFORE ANYTHING LOADS IT: the probe saw only
-        # what the server sent first, and a file already here was never probed.
-        # A file this call downloaded that fails goes, with its sidecar; one
-        # that was already here may be another card's, so it is only refused.
-        try:
-            check_safetensors_file(path)
-        except NotSafetensorsModel as e:
-            if not fetched["here"]:
-                raise
-            for doomed in (path, os.path.join(dir, f"{hash_string(url)}.json")):
-                try:
-                    os.remove(doomed)
-                except OSError:
-                    pass
-            raise NotSafetensorsModel(str(e).replace(
-                "it was not loaded", "the download was stopped and nothing was kept")) from None
-    return path
+    with _holding_download_lock(url):
+        path = ensure_model_extension(_download_file(
+            url, dir, callback=callback, expand_info=expand_info,
+            effective_url=effective_url, redact_append=redact_append,
+            adopt_dirs=adopt_dirs, phase=phase,
+            safetensors_only=safetensors_only, fetched=fetched,
+        ))
+        if safetensors_only:
+            # THE WHOLE HEADER, ON DISK, BEFORE ANYTHING LOADS IT: the probe saw only
+            # what the server sent first, and a file already here was never probed.
+            # A file this call downloaded that fails goes, with its sidecar; one
+            # that was already here may be another card's, so it is only refused.
+            try:
+                check_safetensors_file(path)
+            except NotSafetensorsModel as e:
+                if not fetched["here"]:
+                    raise
+                for doomed in (path, os.path.join(dir, f"{hash_string(url)}.json")):
+                    try:
+                        os.remove(doomed)
+                    except OSError:
+                        pass
+                raise NotSafetensorsModel(str(e).replace(
+                    "it was not loaded", "the download was stopped and nothing was kept")) from None
+        return path
 
 
 def _download_file(url, dir, callback: Optional[Callable[[int, Optional[int]], None]] = None, expand_info: Optional[Callable[[str], dict | None]] = None, effective_url: Optional[str] = None, redact_append: Optional[str] = None, adopt_dirs: Optional[List[str]] = None, phase: Optional[Callable[[str], None]] = None, safetensors_only: bool = False, fetched: Optional[dict] = None):
