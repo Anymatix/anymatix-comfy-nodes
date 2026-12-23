@@ -32,7 +32,7 @@ def mp4(tmp_path):
 
 @pytest.mark.parametrize(
     "available,rate,seconds,expected",
-    [(121, 24, 5, 113), (120, 24, 5, 113), (49, 24, 5, 49), (50, 24, 5, 49), (3, 24, 5, 1), (500, 24, 1, 17), (500, 30, 5, 145)],
+    [(121, 24, 5, 113), (120, 24, 5, 113), (49, 24, 5, 49), (50, 24, 5, 49), (3, 24, 5, 1), (500, 24, 1, 17), (500, 30, 5, 145), (500, 24, 20, 113)],
 )
 def test_holds_8n_plus_1_frames_and_never_more_than_there_are(available, rate, seconds, expected):
     assert m.held_frame_count(available, rate, seconds) == expected

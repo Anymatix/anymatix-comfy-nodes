@@ -29,13 +29,15 @@ BOX = uuid.uuid5(uuid.NAMESPACE_URL, "https://anymatix.com/box/ending-latents").
 VERSION = "1"
 ATTRIBUTE = "anymatix_ending_latents"
 FRAMES_PER_LATENT = 8
+# What a file carries, so also the most a clip holds: asking for more would lose the latents.
+MOST_SECONDS = 5.0
 
 
 def held_frame_count(available, frame_rate, seconds):
     """The most frames of the form 8n + 1 within `seconds` and within what there is."""
     if available < 1:
         raise ValueError("The previous video has no frames.")
-    most = min(int(available), max(1, int(round(float(seconds) * float(frame_rate)))))
+    most = min(int(available), max(1, int(round(min(float(seconds), MOST_SECONDS) * float(frame_rate)))))
     return FRAMES_PER_LATENT * ((most - 1) // FRAMES_PER_LATENT) + 1
 
 
@@ -155,7 +157,7 @@ class AnymatixPreviousClip:
             "required": {
                 "images": ("IMAGE", {"tooltip": "The previous video, at the new clip's size and frame rate."}),
                 "frame_rate": ("FLOAT", {"default": 24.0, "min": 0.01, "max": 1000.0, "step": 0.01}),
-                "look_back": ("FLOAT", {"default": 5.0, "min": 0.1, "max": 60.0, "step": 0.1, "tooltip": "Seconds. At most this much is held. A shorter video is held whole."}),
+                "look_back": ("FLOAT", {"default": 5.0, "min": 0.1, "max": 60.0, "step": 0.1, "tooltip": "Seconds. At most this much is held. Never more than 5. A shorter video is held whole."}),
             }
         }
 
