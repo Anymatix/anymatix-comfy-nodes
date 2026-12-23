@@ -19,7 +19,7 @@ import pytest
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _ROOT = os.path.dirname(_HERE)
 _FETCHER = os.path.join(_ROOT, "anymatix_checkpoint_fetcher.py")
-_NAMES = ("_CHATTERBOX_HF_PACK_RE", "_chatterbox_pack_file_url", "CHATTERBOX_PACKS", "WHISPER_PACKS", "MODEL_PACKS", "dirmap")
+_NAMES = ("_CHATTERBOX_HF_PACK_RE", "_chatterbox_pack_file_url", "CHATTERBOX_PACKS", "WHISPER_PACKS", "_QWEN_TTS_TALKER_FILES", "QWEN_TTS_PACKS", "MODEL_PACKS", "dirmap")
 
 
 def _lift():
