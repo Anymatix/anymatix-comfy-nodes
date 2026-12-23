@@ -220,6 +220,51 @@ class AnymatixHoldPreviousClip:
         return ({**latent, "samples": samples, "noise_mask": mask},)
 
 
+class AnymatixJoinContinuedClip:
+    """
+    The previous video followed by what the new clip adds.
+
+    The new clip starts with the stretch it held, so the last frames of the
+    previous video exist twice: as they were, and as the new clip decodes them.
+    Same picture, slightly different grain and tone, which is what makes a hard cut
+    show. The first turns into the second over `blend` frames, before the new part.
+    """
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "previous": ("IMAGE", {"tooltip": "The previous video, at the new clip's size and frame rate."}),
+                "clip": ("IMAGE", {"tooltip": "The whole new clip, with the stretch it holds at its start."}),
+                "held_frames": ("INT", {"default": 113, "min": 1, "max": 100000}),
+                "blend": ("INT", {"default": 24, "min": 0, "max": 1000}),
+            }
+        }
+
+    RETURN_TYPES = ("IMAGE",)
+    RETURN_NAMES = ("images",)
+    FUNCTION = "join"
+    CATEGORY = "Anymatix"
+    DESCRIPTION = "Join a video and the LTX clip that continues it, without a visible cut."
+
+    def join(self, previous, clip, held_frames, blend):
+        import torch
+
+        if clip.shape[1:3] != previous.shape[1:3]:
+            import comfy.utils
+
+            clip = comfy.utils.common_upscale(clip.movedim(-1, 1), previous.shape[2], previous.shape[1], "lanczos", "center").movedim(1, -1)
+        clip = clip[..., : previous.shape[-1]].to(previous)
+        # The decoder has the least to go on in the first frames it makes: leave those out.
+        blend = min(int(blend), int(held_frames) // 2, previous.shape[0])
+        joined = torch.cat([previous, clip[held_frames:]], 0)
+        if blend > 0:
+            weight = (torch.arange(1, blend + 1).to(previous) / (blend + 1)).view(-1, 1, 1, 1)
+            end = previous.shape[0]
+            joined[end - blend : end] = torch.lerp(previous[-blend:], clip[held_frames - blend : held_frames], weight)
+        return (joined,)
+
+
 class AnymatixKeepEndingLatents:
     """The same video, carrying the latents of its last seconds into the file it is saved to."""
 

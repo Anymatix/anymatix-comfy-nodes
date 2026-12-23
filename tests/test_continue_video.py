@@ -145,3 +145,20 @@ class TestWithTorch:
         assert not hasattr(plain, m.ATTRIBUTE)
         (kept,) = m.AnymatixKeepEndingLatents().keep(Video(48), base, 24.0, 5.0)
         assert not hasattr(kept, m.ATTRIBUTE)
+
+    def test_the_join_fades_between_two_versions_of_the_same_frames(self):
+        t = self.torch
+        previous, clip = t.zeros(121, 8, 8, 3), t.ones(233, 8, 8, 3)
+        (out,) = m.AnymatixJoinContinuedClip().join(previous, clip, 113, 24)
+        level = out[:, 0, 0, 0]
+        assert out.shape[0] == 121 + 120
+        assert level[:97].max() == 0 and level[121:].min() == 1
+        steps = level[96:122].diff()
+        assert steps.min() > 0 and steps.max() < 0.05
+        assert previous.max() == 0  # the input is another node's cached output
+
+    @pytest.mark.parametrize("held,blend,length", [(1, 24, 3), (9, 24, 9), (113, 0, 121)])
+    def test_a_very_short_previous_video_still_joins(self, held, blend, length):
+        t = self.torch
+        (out,) = m.AnymatixJoinContinuedClip().join(t.zeros(length, 8, 8, 3), t.ones(held + 16, 8, 8, 3), held, blend)
+        assert out.shape[0] == length + 16 and out[length:].min() == 1 and out[0].max() == 0

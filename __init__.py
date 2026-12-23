@@ -68,7 +68,7 @@ from .anymatix_ltx_resize import AnymatixLTXResizeToClosestValidSize
 from .anymatix_ltx_guides import AnymatixAddGuides, AnymatixAddGuidesEvery
 from .anymatix_h3_guides import AnymatixH3AddGuides
 from .anymatix_alpha_anything import AnymatixAlphaAnythingDecode, AnymatixAlphaAnythingLora
-from .anymatix_continue_video import AnymatixHoldPreviousClip, AnymatixKeepEndingLatents, AnymatixPreviousClip
+from .anymatix_continue_video import AnymatixHoldPreviousClip, AnymatixJoinContinuedClip, AnymatixKeepEndingLatents, AnymatixPreviousClip
 from .anymatix_media_length import AnymatixAudioDuration, AnymatixFrameCount
 from .anymatix_save_animated_mp4 import AnymatixSaveAnimatedMP4
 from .anymatix_save_audio import AnymatixSaveAudio
@@ -114,6 +114,7 @@ NODE_CLASS_MAPPINGS = {
     "AnymatixFrameCount": AnymatixFrameCount,
     "AnymatixPreviousClip": AnymatixPreviousClip,
     "AnymatixHoldPreviousClip": AnymatixHoldPreviousClip,
+    "AnymatixJoinContinuedClip": AnymatixJoinContinuedClip,
     "AnymatixKeepEndingLatents": AnymatixKeepEndingLatents,
     "AnymatixSaveAnimatedMP4": AnymatixSaveAnimatedMP4,
     "AnymatixSaveAudio": AnymatixSaveAudio,
@@ -166,6 +167,7 @@ NODE_DISPLAY_NAME_MAPPINGS = {
     "AnymatixFrameCount": "Anymatix Frame Count",
     "AnymatixPreviousClip": "Anymatix Previous Clip",
     "AnymatixHoldPreviousClip": "Anymatix Hold Previous Clip",
+    "AnymatixJoinContinuedClip": "Anymatix Join Continued Clip",
     "AnymatixKeepEndingLatents": "Anymatix Keep Ending Latents",
     "AnymatixSaveAnimatedMP4": "Anymatix Save Animated MP4",
     "AnymatixSaveAudio": "Anymatix Save Audio",
