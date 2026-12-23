@@ -1425,19 +1425,31 @@ async def serve_delete(request):
     return web.Response(text=summary, status=200)
 
 
+def _served_directory(basedir: str) -> str:
+    """The folder ComfyUI itself uses for "output", "input" or "models"."""
+    return {
+        "output": folder_paths.get_output_directory,
+        "input": folder_paths.get_input_directory,
+        "models": lambda: folder_paths.models_dir,
+    }.get(basedir, lambda: basedir)()
+
+
 @routes.get("/anymatix/{basedir}/{filename:.+}")
 async def serve_file(request):
     response = web.Response(text="File not found", status=404)
 
-    # TODO: check also dirmap in anymatix_checkpoint_fetcher, reconcile that with "allowed_dirs"
     basedir = request.match_info["basedir"]
 
     if basedir in allowed_dirs:
-        # TODO: the check on getcwd is plain wrong (if the cwd is not what I expected). Determine from the current script?
-        file_path = os.path.abspath(f"{basedir}/{request.match_info['filename']}")
-        base = os.path.abspath(os.path.join(os.getcwd(), basedir))
+        # Where ComfyUI keeps these, never the folder it was started from: with
+        # --base-directory or --output-directory (ComfyUI Desktop, a ComfyUI
+        # reached by address) the two differ, and every saved result was a 404.
+        base = os.path.abspath(_served_directory(basedir))
+        file_path = os.path.abspath(
+            os.path.join(base, request.match_info["filename"])
+        )
         if (
-            file_path.startswith(base)
+            file_path.startswith(base + os.sep)
             and os.path.isfile(file_path)
             and os.access(file_path, os.R_OK)
         ):
