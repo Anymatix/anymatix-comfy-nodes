@@ -37,7 +37,11 @@ existed when the graph was written.
 prompts), `AnymatixAudioDuration` and `AnymatixFrameCount` (read a length off
 the file instead of asking for it), `AnymatixLTXResizeToClosestValidSize`,
 `AnymatixWhisperTranscribe` (speech to text with word timings, from a Whisper
-pack the fetcher put on disk as `url/whisper_pack`).
+pack the fetcher put on disk as `url/whisper_pack`),
+`AnymatixQwenVoiceDesign` and `AnymatixQwenVoiceClone` with their loaders
+(Qwen3-TTS: speech in a voice described in words, or in the voice of a
+recording; plain torch, no extra package; derived from Qwen's own Apache-2.0
+code, `licenses/Apache-2.0.txt`).
 
 **Offline preprocessors.** `AnymatixDWPreprocessor`, `AnymatixHEDPreprocessor`
 and `AnymatixZoeDepthAnythingPreprocessor` wrap the `comfyui_controlnet_aux`

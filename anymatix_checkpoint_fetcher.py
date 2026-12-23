@@ -1386,17 +1386,16 @@ WHISPER_PACKS = {
 # thing it can do, and the speech codec all of them share. Each talker's own
 # repository carries a copy of the codec, byte for byte the file of
 # Qwen/Qwen3-TTS-Tokenizer-12Hz: it is fetched once, from there.
-_QWEN_TTS_TALKER_FILES = ("model.safetensors", "config.json", "vocab.json", "merges.txt", "tokenizer_config.json")
 QWEN_TTS_PACKS = {
     "qwen_tts_voice_design_pack": {
         "name": "qwen3_tts_voice_design",
         "subdir": ("models", "tts", "qwen3_tts_voice_design"),
-        "files": _QWEN_TTS_TALKER_FILES,
+        "files": ("model.safetensors", "config.json", "vocab.json", "merges.txt", "tokenizer_config.json"),
     },
     "qwen_tts_voice_clone_pack": {
         "name": "qwen3_tts_voice_clone",
         "subdir": ("models", "tts", "qwen3_tts_voice_clone"),
-        "files": _QWEN_TTS_TALKER_FILES,
+        "files": ("model.safetensors", "config.json", "vocab.json", "merges.txt", "tokenizer_config.json"),
     },
     "qwen_tts_codec_pack": {
         "name": "qwen3_tts_codec",

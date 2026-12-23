@@ -28,8 +28,6 @@ from .anymatix_checkpoint_fetcher import model_pack_dir_by_name
 from .anymatix_qwen_tts_model import SAMPLE_RATE, Qwen3TTS, SpeechCodec, SpeechNeverEnded
 from .anymatix_qwen_tts_text import AUTO_LANGUAGE, LANGUAGE_OPTIONS, expected_frames, language_name, longest_frames
 
-DESIGN, CLONE = "voice_design", "base"
-
 
 def _on_disk(pack: str, build) -> tuple[torch.nn.Module, str]:
     """The module of a fetched pack, with its weights, and the pack's folder."""
@@ -69,16 +67,12 @@ class QwenTTS:
         self.tokenizer = Qwen2Tokenizer.from_pretrained(folder, local_files_only=True)
         self.model, self.codec = _patcher(model), _patcher(codec)
 
-    @property
-    def kind(self) -> str:
-        return self.model.model.kind
-
     def ids(self, text: str) -> list[int]:
         # What a person types is text: "<|im_end|>" in it is six characters, not the end of the turn.
         return self.tokenizer(text, add_special_tokens=False, split_special_tokens=True)["input_ids"]
 
-    def speak(self, text: str, language: str, seed: int, temperature: float, description: str = "", voice=None, voice_text: str = ""):
-        text, description, voice_text = text.strip(), description.strip(), voice_text.strip()
+    def speak(self, text: str, language: str, seed: int, temperature: float, description: str = "", voice=None):
+        text, description = text.strip(), description.strip()
         if not text:
             raise ValueError("There is no text to speak.")
         comfy.model_management.load_models_gpu([self.model, self.codec])
@@ -90,18 +84,11 @@ class QwenTTS:
             bar.update_absolute(min(count, bar.total - 1))
 
         with torch.inference_mode():
-            given = {}
-            if voice is not None:
-                samples = _mono(voice).to(model.device)
-                given["speaker"] = model.speaker(samples)
-                if voice_text:
-                    given["sample_ids"] = self.ids(voice_text)
-                    given["sample_codes"] = codec.encoder(samples)
             prompt, pad = model.prompt(
                 self.ids(text),
                 language=language_name(language),
                 description_ids=self.ids(description) if description else None,
-                **given,
+                speaker=model.speaker(_mono(voice)) if voice is not None else None,
             )
             try:
                 frames = model.speak(prompt, pad, seed, longest_frames(text), temperature=temperature, on_frame=on_frame)
@@ -124,25 +111,38 @@ def _mono(audio: dict) -> torch.Tensor:
     return samples
 
 
-class AnymatixQwenTTSLoader:
-    DESCRIPTION = "Load a Qwen3-TTS model and its speech codec from the packs AnymatixFetcher downloaded."
+class _Loader:
+    """One loader per model, each with a type of its own: a model that cannot do the job cannot be wired to it."""
+
+    PACK = ""
 
     @classmethod
     def INPUT_TYPES(cls):
         return {
             "required": {
-                "model_pack": ("STRING", {"forceInput": True, "tooltip": "Wire AnymatixFetcher (url/qwen_tts_voice_design_pack or url/qwen_tts_voice_clone_pack) here."}),
+                "model_pack": ("STRING", {"forceInput": True, "tooltip": f"Wire AnymatixFetcher (url/{cls.PACK}) here."}),
                 "codec_pack": ("STRING", {"forceInput": True, "tooltip": "Wire AnymatixFetcher (url/qwen_tts_codec_pack) here."}),
             }
         }
 
-    RETURN_TYPES = ("QWEN_TTS",)
-    RETURN_NAMES = ("qwen_tts",)
+    RETURN_NAMES = ("model",)
     FUNCTION = "load"
     CATEGORY = "Anymatix/audio"
 
     def load(self, model_pack, codec_pack):
         return (QwenTTS(model_pack, codec_pack),)
+
+
+class AnymatixQwenVoiceDesignLoader(_Loader):
+    DESCRIPTION = "Load Qwen3-TTS VoiceDesign and its speech codec from the packs AnymatixFetcher downloaded."
+    PACK = "qwen_tts_voice_design_pack"
+    RETURN_TYPES = ("QWEN_VOICE_DESIGN",)
+
+
+class AnymatixQwenVoiceCloneLoader(_Loader):
+    DESCRIPTION = "Load Qwen3-TTS Base and its speech codec from the packs AnymatixFetcher downloaded."
+    PACK = "qwen_tts_voice_clone_pack"
+    RETURN_TYPES = ("QWEN_VOICE_CLONE",)
 
 
 _TEXT = ("STRING", {"multiline": True, "default": ""})
@@ -158,7 +158,7 @@ class AnymatixQwenVoiceDesign:
     def INPUT_TYPES(cls):
         return {
             "required": {
-                "qwen_tts": ("QWEN_TTS",),
+                "model": ("QWEN_VOICE_DESIGN",),
                 "text": _TEXT,
                 "voice_description": _TEXT,
                 "language": _LANGUAGE,
@@ -172,10 +172,8 @@ class AnymatixQwenVoiceDesign:
     FUNCTION = "speak"
     CATEGORY = "Anymatix/audio"
 
-    def speak(self, qwen_tts, text, voice_description, language, seed, temperature):
-        if qwen_tts.kind != DESIGN:
-            raise ValueError("This Qwen3-TTS model cannot design a voice: load the VoiceDesign model.")
-        return (qwen_tts.speak(text, language, seed, temperature, description=voice_description),)
+    def speak(self, model, text, voice_description, language, seed, temperature):
+        return (model.speak(text, language, seed, temperature, description=voice_description),)
 
 
 class AnymatixQwenVoiceClone:
@@ -185,15 +183,12 @@ class AnymatixQwenVoiceClone:
     def INPUT_TYPES(cls):
         return {
             "required": {
-                "qwen_tts": ("QWEN_TTS",),
+                "model": ("QWEN_VOICE_CLONE",),
                 "text": _TEXT,
                 "voice": ("AUDIO",),
                 "language": _LANGUAGE,
                 "seed": _SEED,
                 "temperature": _TEMPERATURE,
-            },
-            "optional": {
-                "voice_text": ("STRING", {"multiline": True, "default": "", "tooltip": "What the recording says, word for word. Empty: only the timbre is taken from it."}),
             },
         }
 
@@ -202,7 +197,5 @@ class AnymatixQwenVoiceClone:
     FUNCTION = "speak"
     CATEGORY = "Anymatix/audio"
 
-    def speak(self, qwen_tts, text, voice, language, seed, temperature, voice_text=""):
-        if qwen_tts.kind != CLONE:
-            raise ValueError("This Qwen3-TTS model cannot clone a voice: load the Base model.")
-        return (qwen_tts.speak(text, language, seed, temperature, voice=voice, voice_text=voice_text),)
+    def speak(self, model, text, voice, language, seed, temperature):
+        return (model.speak(text, language, seed, temperature, voice=voice),)

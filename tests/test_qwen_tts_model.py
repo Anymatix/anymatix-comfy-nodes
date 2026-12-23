@@ -91,7 +91,7 @@ def test_speech_that_never_ends_is_an_error_not_an_endless_run(model, monkeypatc
 
 
 @torch.inference_mode()
-def test_the_prompt_holds_the_description_the_language_the_voice_and_the_sample():
+def test_the_prompt_holds_the_description_the_language_and_the_voice():
     model = qwen.Qwen3TTS(talker_config("base")).eval()
     length = lambda **k: model.prompt([1, 2, 3], **k)[0].shape[1]
     # 3 of role, 3 tags, bos, 3 of text, eos, codec bos
@@ -101,8 +101,6 @@ def test_the_prompt_holds_the_description_the_language_the_voice_and_the_sample(
     speaker = model.speaker(torch.randn(24000))
     assert speaker.shape == (1, 32)
     assert length(language="italian", speaker=speaker) == 14
-    codes = torch.zeros(6, 4, dtype=torch.long)
-    assert length(language="italian", speaker=speaker, sample_ids=[8, 9], sample_codes=codes) == 14 + 2 + 6
 
 
 def test_only_the_cloning_model_reads_a_voice(model):
@@ -127,17 +125,20 @@ def test_the_mel_filterbank_is_librosas():
 def codec_config():
     stack = dict(hidden_size=32, num_attention_heads=4, num_key_value_heads=4, head_dim=8, intermediate_size=48, num_hidden_layers=1, rope_theta=10000)
     return {
-        "encoder_valid_num_quantizers": 4,
         "decoder_config": {**stack, "rms_norm_eps": 1e-5, "sliding_window": 72, "latent_dim": 48, "codebook_dim": 16, "codebook_size": 64, "num_quantizers": 4, "decoder_dim": 32, "upsample_rates": [8, 5, 4, 3], "upsampling_ratios": [2, 2]},
-        "encoder_config": {**stack, "norm_eps": 1e-5, "sliding_window": 250, "audio_channels": 1, "codebook_dim": 8, "codebook_size": 64, "num_filters": 4, "kernel_size": 7, "last_kernel_size": 3, "num_quantizers": 6, "num_semantic_quantizers": 1, "upsampling_ratios": [8, 6, 5, 4]},
     }
 
 
 @torch.inference_mode()
 def test_the_codec_keeps_time():
     codec = qwen.SpeechCodec(codec_config()).eval()
-    # A frame is 1920 samples, and a last piece of a frame counts as one.
-    assert codec.encoder(torch.randn(1920 * 7)).shape == (7, 4)
-    assert codec.encoder(torch.randn(1920 * 7 + 1)).shape == (8, 4)
     for frames in (1, 7, qwen.Decoder.CHUNK + 40):
         assert codec.decoder(torch.randint(0, 64, (frames, 4))).shape == (frames * 1920,)
+
+
+def test_the_codec_file_loads_without_its_listening_half():
+    codec = qwen.SpeechCodec(codec_config())
+    state = codec.state_dict()
+    codec.load_state_dict({**state, "encoder.downsample.conv.weight": torch.zeros(1)}, strict=True)
+    with pytest.raises(RuntimeError):
+        codec.load_state_dict({**state, "decoder.unknown": torch.zeros(1)}, strict=True)

@@ -13,11 +13,9 @@ other package, and a new transformers cannot change what it computes.
 The module names are the checkpoint's own, so every weight loads with
 `strict=True`: a file that does not fit fails instead of running half loaded.
 
-Derived from, and checked number by number against:
-  * QwenLM/Qwen3-TTS at 022e286b98fbec7e1e916cb940cdf532cd9f488e
-    (qwen_tts/core), Copyright 2026 The Qwen team, Alibaba Group. Apache-2.0.
-  * transformers' Mimi encoder (modeling_mimi.py), Copyright 2024 Kyutai and
-    the HuggingFace Inc. team. Apache-2.0.
+Derived from, and checked number by number against,
+QwenLM/Qwen3-TTS at 022e286b98fbec7e1e916cb940cdf532cd9f488e
+(qwen_tts/core), Copyright 2026 The Qwen team, Alibaba Group. Apache-2.0.
 The licence text is in licenses/Apache-2.0.txt; the changes are the rewrite
 itself: one sequence at a time, no training code, one attention class.
 """
@@ -134,16 +132,6 @@ class GatedMLP(nn.Module):
 
     def forward(self, x):
         return self.down_proj(F.silu(self.gate_proj(x)) * self.up_proj(x))
-
-
-class GeluMLP(nn.Module):
-    def __init__(self, dim, hidden):
-        super().__init__()
-        self.fc1 = nn.Linear(dim, hidden, bias=False)
-        self.fc2 = nn.Linear(hidden, dim, bias=False)
-
-    def forward(self, x):
-        return self.fc2(F.gelu(self.fc1(x)))
 
 
 class LayerScale(nn.Module):
@@ -417,36 +405,28 @@ class Qwen3TTS(nn.Module):
             self.speaker_encoder = SpeakerEncoder(config["speaker_encoder_config"]["enc_dim"])
 
     @property
-    def device(self):
+    def weights_device(self):
         return self.talker.codec_head.weight.device
 
     @property
-    def dtype(self):
+    def weights_dtype(self):
         return self.talker.codec_head.weight.dtype
 
     def _text(self, ids: List[int]):
-        tokens = torch.tensor([ids], device=self.device, dtype=torch.long)
+        tokens = torch.tensor([ids], device=self.weights_device, dtype=torch.long)
         return self.talker.text_projection(self.talker.model.text_embedding(tokens))
 
     def _codec(self, ids: List[int]):
-        return self.talker.model.codec_embedding(torch.tensor([ids], device=self.device, dtype=torch.long))
-
-    def _frames(self, codes: torch.Tensor):
-        """Codec frames (T, 16) as the talker reads them: the sum of their sixteen embeddings."""
-        total = self.talker.model.codec_embedding(codes[:, 0])
-        for group, embedding in enumerate(self.talker.code_predictor.model.codec_embedding, start=1):
-            total = total + embedding(codes[:, group])
-        return total[None]
+        return self.talker.model.codec_embedding(torch.tensor([ids], device=self.weights_device, dtype=torch.long))
 
     def speaker(self, samples: torch.Tensor):
-        return self.speaker_encoder(log_mel(samples.to(self.device)).to(self.dtype))
+        return self.speaker_encoder(log_mel(samples.to(self.weights_device)).to(self.weights_dtype))
 
-    def prompt(self, text_ids, language=None, description_ids=None, speaker=None, sample_ids=None, sample_codes=None):
+    def prompt(self, text_ids, language=None, description_ids=None, speaker=None):
         """
         What the talker reads before it speaks: the description of the voice if
         there is one, the language, the voice's vector if there is one, then the
-        text. With `sample_ids` and `sample_codes` (what the sample says, and
-        its codec frames) the text continues the sample.
+        text.
         """
         config, talker = self.config, self.config["talker_config"]
         pad, eos, bos = (self._text([config[f"tts_{name}_token_id"]]) for name in ("pad", "eos", "bos"))
@@ -458,7 +438,7 @@ class Qwen3TTS(nn.Module):
             tags = [talker["codec_think_id"], talker["codec_think_bos_id"], self.languages[language], talker["codec_think_eos_id"]]
         head = [self._codec(tags)]
         if speaker is not None:
-            head.append(speaker.view(1, 1, -1).to(self.dtype))
+            head.append(speaker.view(1, 1, -1).to(self.weights_dtype))
         head = torch.cat(head, dim=1)
 
         def user_turn(ids):
@@ -469,11 +449,9 @@ class Qwen3TTS(nn.Module):
             self._text([config["im_start_token_id"], config["assistant_token_id"], 198]),
             pad + head,
             bos + codec_pad,
-            torch.cat((self._text([*(sample_ids or []), *text_ids]), eos), dim=1) + codec_pad,
+            torch.cat((self._text(text_ids), eos), dim=1) + codec_pad,
             pad + codec_bos,
         ]
-        if sample_codes is not None:
-            parts.append(pad + self._frames(sample_codes.to(self.device)))
         return torch.cat(parts, dim=1), pad
 
     def speak(
@@ -495,16 +473,16 @@ class Qwen3TTS(nn.Module):
         generator = torch.Generator(device="cpu").manual_seed(seed)
 
         # Only sounds and the end mark can be said; the other special codes never.
-        allowed = torch.zeros(vocab, dtype=torch.bool, device=self.device)
+        allowed = torch.zeros(vocab, dtype=torch.bool, device=self.weights_device)
         allowed[:sounds] = True
         allowed[end] = True
-        said = torch.zeros(vocab, dtype=torch.bool, device=self.device)
+        said = torch.zeros(vocab, dtype=torch.bool, device=self.weights_device)
 
         cache = KeyValueCache(len(talker.model.layers))
         state = talker.model(prompt, cache)[:, -1:]
         frames = []
         while True:
-            noise = gumbel((groups, vocab), generator).to(self.device)
+            noise = gumbel((groups, vocab), generator).to(self.weights_device)
             logits = talker.codec_head(state[0, 0]).float()
             penalised = torch.where(logits > 0, logits / repetition_penalty, logits * repetition_penalty)
             logits = torch.where(said, penalised, logits).masked_fill(~allowed, -math.inf)
@@ -535,14 +513,14 @@ class Qwen3TTS(nn.Module):
 class CausalConv(nn.Module):
     """Padded on the left only, and on the right just enough to fill the last stride."""
 
-    def __init__(self, channels_in, channels_out, kernel, stride=1, dilation=1, groups=1, bias=True, pad_mode="constant"):
+    def __init__(self, channels_in, channels_out, kernel, stride=1, dilation=1, groups=1):
         super().__init__()
-        self.conv = nn.Conv1d(channels_in, channels_out, kernel, stride=stride, dilation=dilation, groups=groups, bias=bias)
-        self.stride, self.pad_mode = stride, pad_mode
+        self.conv = nn.Conv1d(channels_in, channels_out, kernel, stride=stride, dilation=dilation, groups=groups)
+        self.stride = stride
         self.left = (kernel - 1) * dilation + 1 - stride
 
     def forward(self, x):
-        return self.conv(F.pad(x, (self.left, -x.shape[-1] % self.stride), mode=self.pad_mode))
+        return self.conv(F.pad(x, (self.left, -x.shape[-1] % self.stride)))
 
 
 class CausalTransposedConv(nn.Module):
@@ -606,41 +584,31 @@ class ConvNeXt(nn.Module):
         return x + (self.gamma * self.pwconv2(F.gelu(self.pwconv1(y)))).transpose(1, 2)
 
 
-class CodecTransformer(nn.Module):
-    """The codec's two transformers: the same shape, with their own norm and MLP."""
-
-    def __init__(self, config: dict, mlp: type, norm: Callable[[], nn.Module]):
+class DecoderTransformer(nn.Module):
+    def __init__(self, config: dict):
         super().__init__()
-        dim = config["hidden_size"]
+        dim, eps = config["hidden_size"], config["rms_norm_eps"]
         self.head_dim, self.theta, self.window = config["head_dim"], config["rope_theta"], config["sliding_window"]
         self.layers = nn.ModuleList(
             Block(
                 Attention(dim, config["num_attention_heads"], config["num_key_value_heads"], self.head_dim),
-                mlp(dim, config["intermediate_size"]),
-                norm,
+                GatedMLP(dim, config["intermediate_size"]),
+                lambda: RMSNorm(dim, eps),
                 scaled_dim=dim,
             )
             for _ in range(config["num_hidden_layers"])
         )
-
-    def forward(self, x):
-        cos, sin = rotary(torch.arange(x.shape[1], device=x.device), self.head_dim, self.theta, x.dtype)
-        mask = sliding_causal_mask(x.shape[1], self.window, x.device)
-        for layer in self.layers:
-            x = layer(x, cos, sin, mask)
-        return x
-
-
-class DecoderTransformer(CodecTransformer):
-    def __init__(self, config: dict):
-        dim, eps = config["hidden_size"], config["rms_norm_eps"]
-        super().__init__(config, GatedMLP, lambda: RMSNorm(dim, eps))
         self.norm = RMSNorm(dim, eps)
         self.input_proj = nn.Linear(config["latent_dim"], dim)
         self.output_proj = nn.Linear(dim, config["latent_dim"])
 
     def forward(self, x):
-        return self.output_proj(self.norm(super().forward(self.input_proj(x))))
+        x = self.input_proj(x)
+        cos, sin = rotary(torch.arange(x.shape[1], device=x.device), self.head_dim, self.theta, x.dtype)
+        mask = sliding_causal_mask(x.shape[1], self.window, x.device)
+        for layer in self.layers:
+            x = layer(x, cos, sin, mask)
+        return self.output_proj(self.norm(x))
 
 
 class DecoderCodebook(nn.Module):
@@ -714,86 +682,12 @@ class Decoder(nn.Module):
         return torch.cat(pieces)
 
 
-class EncoderResidual(nn.Module):
-    def __init__(self, channels):
-        super().__init__()
-        half = channels // 2
-        self.block = nn.ModuleList([nn.ELU(), CausalConv(channels, half, 3), nn.ELU(), CausalConv(half, channels, 1)])
-
-    def forward(self, x):
-        y = x
-        for layer in self.block:
-            y = layer(y)
-        return x + y
-
-
-class EncoderCodebook(nn.Module):
-    def __init__(self, size, dim):
-        super().__init__()
-        self.register_buffer("initialized", torch.ones(1))
-        self.register_buffer("cluster_usage", torch.ones(size))
-        self.register_buffer("embed_sum", torch.zeros(size, dim))
-
-    def forward(self, x):
-        """x (T, D) -> the nearest entry of each step, and that entry."""
-        table = self.embed_sum / self.cluster_usage.clamp(min=1e-5)[:, None]
-        codes = torch.cdist(x[None], table[None])[0].argmin(-1)
-        return codes, table[codes]
-
-
-class EncoderQuantizer(nn.Module):
-    def __init__(self, layers, size, dim, outer):
-        super().__init__()
-        self.input_proj = nn.Conv1d(outer, dim, 1, bias=False)
-        self.output_proj = nn.Conv1d(dim, outer, 1, bias=False)  # in the file, unused when encoding
-        self.layers = nn.ModuleList(nn.Module() for _ in range(layers))
-        for layer in self.layers:
-            layer.codebook = EncoderCodebook(size, dim)
-
-    def forward(self, x, depth: int):
-        rest, rows = self.input_proj(x)[0].T, []
-        for layer in self.layers[:depth]:
-            codes, nearest = layer.codebook(rest)
-            rest = rest - nearest
-            rows.append(codes)
-        return rows
-
-
-class Encoder(nn.Module):
-    """A 24 kHz waveform to codec frames: Mimi's encoder."""
-
-    def __init__(self, config: dict, depth: int):
-        super().__init__()
-        self.depth = depth
-        dim, size, code_dim = config["hidden_size"], config["codebook_size"], config["codebook_dim"]
-        channels = config["num_filters"]
-        layers = [CausalConv(config["audio_channels"], channels, config["kernel_size"])]
-        for rate in reversed(config["upsampling_ratios"]):
-            layers += [EncoderResidual(channels), nn.ELU(), CausalConv(channels, channels * 2, rate * 2, stride=rate)]
-            channels *= 2
-        self.encoder = nn.Module()
-        self.encoder.layers = nn.ModuleList([*layers, nn.ELU(), CausalConv(channels, dim, config["last_kernel_size"])])
-        self.encoder_transformer = CodecTransformer(config, GeluMLP, lambda: nn.LayerNorm(dim, eps=config["norm_eps"]))
-        self.downsample = CausalConv(dim, dim, 4, stride=2, bias=False, pad_mode="replicate")
-        semantic = config["num_semantic_quantizers"]
-        self.quantizer = nn.Module()
-        self.quantizer.semantic_residual_vector_quantizer = EncoderQuantizer(semantic, size, code_dim, dim)
-        self.quantizer.acoustic_residual_vector_quantizer = EncoderQuantizer(config["num_quantizers"] - semantic, size, code_dim, dim)
-
-    def forward(self, samples: torch.Tensor) -> torch.Tensor:
-        """samples (N,) -> frames (T, 16)."""
-        x = samples[None, None]
-        for layer in self.encoder.layers:
-            x = layer(x)
-        x = self.downsample(self.encoder_transformer(x.transpose(1, 2)).transpose(1, 2))
-        first = self.quantizer.semantic_residual_vector_quantizer
-        rows = first(x, len(first.layers))
-        rows += self.quantizer.acoustic_residual_vector_quantizer(x, self.depth - len(rows))
-        return torch.stack(rows, dim=1)
-
-
 class SpeechCodec(nn.Module):
+    """The half of the codec that speaks. The file also holds the half that listens, which nothing here uses."""
+
     def __init__(self, config: dict):
         super().__init__()
-        self.encoder = Encoder(config["encoder_config"], config["encoder_valid_num_quantizers"])
         self.decoder = Decoder(config["decoder_config"])
+
+    def load_state_dict(self, state, **options):
+        return super().load_state_dict({name: value for name, value in state.items() if not name.startswith("encoder.")}, **options)
