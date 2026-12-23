@@ -14,6 +14,8 @@ import ast
 import importlib.util
 import os
 import sys
+import types
+from unittest import mock
 
 import pytest
 
@@ -100,3 +102,30 @@ def test_the_loader_sends_ben3_weights_to_ben3():
     assert "is_ben3_state_dict(sd)" in source
     assert "Ben3BackgroundRemoval(sd)" in source
     assert "load_background_removal_model(sd)" in source
+
+
+def test_core_remove_background_may_ask_for_a_size():
+    """ComfyUI 0.49's RemoveBackground calls encode_image(image, image_size=resolution)."""
+    asked = []
+
+    class Patched(ben3.Ben3BackgroundRemoval):
+        def __init__(self):
+            self.load_device = torch.device("cpu")
+            self.patcher = None
+            self.model = lambda pixels: (
+                asked.append(tuple(pixels.shape)) or torch.zeros(1, 3, *pixels.shape[-2:]),
+                torch.zeros(1, 3),
+            )
+
+    management = types.ModuleType("comfy.model_management")
+    management.load_model_gpu = lambda patcher: None
+    management.intermediate_device = lambda: torch.device("cpu")
+    management.intermediate_dtype = lambda: torch.float32
+    comfy = types.ModuleType("comfy")
+    comfy.model_management = management
+    with mock.patch.dict(sys.modules, {"comfy": comfy, "comfy.model_management": management}):
+        image = torch.rand(1, 20, 30, 3)
+        for size, expected in ((None, 1024), (512, 512)):
+            assert Patched().encode_image(image, image_size=size).shape == (1, 20, 30)
+            assert asked[-1] == (1, 3, expected, expected)
+        assert Patched().encode_image(image).shape == (1, 20, 30)

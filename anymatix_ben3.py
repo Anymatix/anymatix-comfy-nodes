@@ -2,7 +2,7 @@
 BEN3 AS A ComfyUI BACKGROUND_REMOVAL MODEL.
 
 ComfyUI's `RemoveBackground` node asks its model for one thing,
-`encode_image(image) -> mask` (B, H, W in 0..1), and core ComfyUI knows only
+`encode_image(image, image_size) -> mask` (B, H, W in 0..1), and core ComfyUI knows only
 BiRefNet (`comfy/bg_removal_model.py`). This module gives BEN3 the same
 shape, so a card swaps the weights and keeps the core node that applies them.
 
@@ -62,10 +62,10 @@ def best_mask(pred_masks, scores):
     return probabilities[torch.arange(probabilities.shape[0], device=probabilities.device), best]
 
 
-def preprocess(image):
-    """ComfyUI IMAGE (B, H, W, C in 0..1) -> (B, 3, 1024, 1024), normalised."""
+def preprocess(image, size=BEN3_SIZE):
+    """ComfyUI IMAGE (B, H, W, C in 0..1) -> (B, 3, size, size), normalised."""
     pixels = image[..., :3].movedim(-1, 1).float()
-    pixels = F.interpolate(pixels, size=(BEN3_SIZE, BEN3_SIZE), mode="bicubic", antialias=True, align_corners=False)
+    pixels = F.interpolate(pixels, size=(size, size), mode="bicubic", antialias=True, align_corners=False)
     pixels = pixels.clamp(0.0, 1.0)
     mean = torch.tensor(IMAGENET_MEAN, dtype=pixels.dtype, device=pixels.device).view(1, 3, 1, 1)
     std = torch.tensor(IMAGENET_STD, dtype=pixels.dtype, device=pixels.device).view(1, 3, 1, 1)
@@ -105,14 +105,15 @@ class Ben3BackgroundRemoval:
             self.model, load_device=self.load_device, offload_device=offload_device
         )
 
-    def encode_image(self, image):
+    def encode_image(self, image, image_size=None):
+        """`image_size` is RemoveBackground's `resolution` (ComfyUI 0.49); None is the size the model was trained at."""
         import comfy.model_management
 
         comfy.model_management.load_model_gpu(self.patcher)
         batch, height, width = image.shape[0], image.shape[1], image.shape[2]
         masks = []
         for index in range(batch):
-            pixels = preprocess(image[index:index + 1].to(self.load_device))
+            pixels = preprocess(image[index:index + 1].to(self.load_device), image_size or BEN3_SIZE)
             with torch.inference_mode():
                 # fp16 autocast on CUDA, as the reference inference; full
                 # precision elsewhere (MPS and CPU).
