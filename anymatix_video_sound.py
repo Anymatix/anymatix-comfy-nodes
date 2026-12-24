@@ -11,10 +11,12 @@ each made small as it is read. `AnymatixVideoWithSound` puts a new sound track
 beside the file's own picture stream, copied as it is.
 """
 
+import contextlib
 import math
 import os
 import subprocess
 import tempfile
+import weakref
 
 import numpy as np
 
@@ -51,23 +53,28 @@ def frames_at(frames, times):
         place += 1
 
 
+@contextlib.contextmanager
 def _file_of(video):
-    """The video as a file that can be read: its own when it is whole, a new one when it was cut."""
-    if video.get_active_trim_window() == (0.0, 0.0) and getattr(video, "get_active_crop_rect", lambda: None)() is None:
-        source = video.get_stream_source()
-        if isinstance(source, str):
-            return source
-        path = _temporary(".mp4")
-        with open(path, "wb") as f:
-            f.write(source.getbuffer())
-        return path
+    """The video as a file that can be read: its own when it is whole, one made for the moment when it was cut."""
+    whole = video.get_active_trim_window() == (0.0, 0.0) and getattr(video, "get_active_crop_rect", lambda: None)() is None
+    source = video.get_stream_source() if whole else None
+    if isinstance(source, str):
+        yield source
+        return
     path = _temporary(".mp4")
-    video.save_to(path)
-    return path
+    try:
+        if source is None:
+            video.save_to(path)
+        else:
+            with open(path, "wb") as f:
+                f.write(source.getbuffer())
+        yield path
+    finally:
+        os.remove(path)
 
 
 def _temporary(extension):
-    """In ComfyUI's temp folder, which ComfyUI empties: a cached VIDEO may be read again later."""
+    """In ComfyUI's temp folder, which ComfyUI empties when it starts."""
     import folder_paths
 
     folder = folder_paths.get_temp_directory()
@@ -204,17 +211,41 @@ class AnymatixWatchVideo:
     def watch(self, video, frame_rate, multiple_of, offset, minimum, megapixels, size_multiple):
         import torch
 
-        pictures, seconds = watch(_file_of(video), frame_rate, multiple_of, offset, minimum, megapixels, size_multiple)
+        with _file_of(video) as source:
+            pictures, seconds = watch(source, frame_rate, multiple_of, offset, minimum, megapixels, size_multiple)
         return (torch.from_numpy(pictures), len(pictures), len(pictures) / seconds, seconds)
 
 
 def finished_video(path):
-    """A VIDEO whose file is already what should be delivered: `AnymatixSaveAnimatedMP4` copies it."""
+    """
+    A VIDEO whose file is already what should be delivered: `AnymatixSaveAnimatedMP4` copies it.
+
+    The file goes when nothing can read it any more, so a person's clips do not pile up on the machine:
+    a video cut from this one reads the same file, and holds it.
+    """
     from comfy_api.latest import InputImpl
 
-    video = InputImpl.VideoFromFile(path)
+    class FinishedVideo(InputImpl.VideoFromFile):
+        def _cut(self, cut):
+            if cut is not None and cut is not self:
+                cut.anymatix_cut_from = self
+            return cut
+
+        def as_trimmed(self, *args, **kwargs):
+            return self._cut(super().as_trimmed(*args, **kwargs))
+
+        def as_cropped(self, *args, **kwargs):
+            return self._cut(super().as_cropped(*args, **kwargs))
+
+    video = FinishedVideo(path)
     video.anymatix_finished_file = path
+    weakref.finalize(video, _remove, path)
     return video
+
+
+def _remove(path):
+    with contextlib.suppress(FileNotFoundError):
+        os.remove(path)
 
 
 class AnymatixVideoWithSound:
@@ -238,5 +269,6 @@ class AnymatixVideoWithSound:
         from .anymatix_save_animated_mp4 import FFMPEG_EXE
 
         result = _temporary(".mp4")
-        join(FFMPEG_EXE, _file_of(video), audio, result, ffmpeg_metadata_args())
+        with _file_of(video) as source:
+            join(FFMPEG_EXE, source, audio, result, ffmpeg_metadata_args())
         return (finished_video(result),)

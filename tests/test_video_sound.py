@@ -3,6 +3,7 @@ A new sound for a video: the clip is read without holding it as pictures, and
 the finished file carries the original picture stream, packet for packet.
 """
 
+import gc
 import importlib
 import os
 import subprocess
@@ -161,3 +162,39 @@ def test_the_save_delivers_the_finished_file(pack, tmp_path):
     assert os.listdir(tmp_path / "output" / "results") == ["one.mp4"]
     assert packets(str(tmp_path / "output" / "results" / "one.mp4")) == packets(source)
     assert os.path.exists(finished)
+
+
+def test_the_joined_file_lives_as_long_as_a_video_that_reads_it(pack, tmp_path, monkeypatch):
+    class VideoFromFile:
+        def __init__(self, path):
+            self.path = path
+
+        def as_trimmed(self, *_args, **_kwargs):
+            return VideoFromFile(self.path)
+
+    latest = types.ModuleType("comfy_api.latest")
+    latest.InputImpl = types.SimpleNamespace(VideoFromFile=VideoFromFile)
+    monkeypatch.setitem(sys.modules, "comfy_api", types.ModuleType("comfy_api"))
+    monkeypatch.setitem(sys.modules, "comfy_api.latest", latest)
+
+    source = clip(tmp_path / "in.mp4")
+    (made,) = pack.sound.AnymatixVideoWithSound().join(video(source), tone(2))
+    path = made.anymatix_finished_file
+    cut = made.as_trimmed(0.0, 1.0)
+    del made
+    gc.collect()
+    assert os.path.exists(path)
+    del cut
+    gc.collect()
+    assert not os.path.exists(path) and os.path.exists(source)
+
+
+def test_a_cut_video_is_read_from_a_file_made_for_the_moment(pack, tmp_path):
+    source = clip(tmp_path / "in.mp4")
+    cut = types.SimpleNamespace(
+        get_active_trim_window=lambda: (0.0, 1.0),
+        save_to=lambda path: ffmpeg("-i", source, "-t", "1", "-c", "copy", path),
+    )
+    *_, seconds = pack.sound.AnymatixWatchVideo().watch(cut, 24.0, 8, 1, 9, 0.02, 32)
+    assert seconds == pytest.approx(1, abs=0.1)
+    assert os.listdir(tmp_path / "temp") == []
