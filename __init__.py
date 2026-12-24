@@ -70,6 +70,7 @@ from .anymatix_h3_guides import AnymatixH3AddGuides
 from .anymatix_alpha_anything import AnymatixAlphaAnythingDecode, AnymatixAlphaAnythingLora
 from .anymatix_continue_video import AnymatixHoldPreviousClip, AnymatixJoinContinuedClip, AnymatixKeepEndingLatents, AnymatixPreviousClip
 from .anymatix_media_length import AnymatixAudioDuration, AnymatixFrameCount
+from .anymatix_video_sound import AnymatixVideoWithSound, AnymatixWatchVideo
 from .anymatix_save_animated_mp4 import AnymatixSaveAnimatedMP4
 from .anymatix_save_audio import AnymatixSaveAudio
 from .anymatix_save_json import AnymatixSaveJson
@@ -113,6 +114,8 @@ NODE_CLASS_MAPPINGS = {
     "AnymatixH3AddGuides": AnymatixH3AddGuides,
     "AnymatixAudioDuration": AnymatixAudioDuration,
     "AnymatixFrameCount": AnymatixFrameCount,
+    "AnymatixWatchVideo": AnymatixWatchVideo,
+    "AnymatixVideoWithSound": AnymatixVideoWithSound,
     "AnymatixPreviousClip": AnymatixPreviousClip,
     "AnymatixHoldPreviousClip": AnymatixHoldPreviousClip,
     "AnymatixJoinContinuedClip": AnymatixJoinContinuedClip,
@@ -170,6 +173,8 @@ NODE_DISPLAY_NAME_MAPPINGS = {
     "AnymatixH3AddGuides": "Anymatix Add MiniMax H3 Keyframe Guides",
     "AnymatixAudioDuration": "Anymatix Audio Duration",
     "AnymatixFrameCount": "Anymatix Frame Count",
+    "AnymatixWatchVideo": "Anymatix Watch Video",
+    "AnymatixVideoWithSound": "Anymatix Video With Sound",
     "AnymatixPreviousClip": "Anymatix Previous Clip",
     "AnymatixHoldPreviousClip": "Anymatix Hold Previous Clip",
     "AnymatixJoinContinuedClip": "Anymatix Join Continued Clip",

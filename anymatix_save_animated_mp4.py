@@ -122,6 +122,21 @@ def get_video_encoder_candidates(ffmpeg_exe, quality):
     return candidates
 
 
+def publish(staged, final):
+    """The final address must not exist until the file is complete: synced, then renamed into place."""
+    with open(staged, 'r+b') as f:
+        os.fsync(f.fileno())
+    os.replace(staged, final)
+    try:
+        dir_fd = os.open(os.path.dirname(final), os.O_DIRECTORY)
+        try:
+            os.fsync(dir_fd)
+        finally:
+            os.close(dir_fd)
+    except Exception:
+        pass
+
+
 class AnymatixSaveAnimatedMP4:
     """
     Custom SaveAnimatedMP4 node that uses FFmpeg for maximum browser compatibility.
@@ -154,6 +169,17 @@ class AnymatixSaveAnimatedMP4:
     OUTPUT_NODE = True
     CATEGORY = "Anymatix"
 
+    def save_finished(self, finished, output_path, filename_prefix):
+        folder = os.path.join(folder_paths.get_output_directory(), output_path)
+        os.makedirs(folder, exist_ok=True)
+        filename = filename_prefix if filename_prefix.endswith('.mp4') else f"{filename_prefix}.mp4"
+        staged = os.path.join(folder, f".{filename}.tmp-{os.getpid()}.mp4")
+        shutil.copyfile(finished, staged)
+        mark_file(staged, 'mp4')
+        sign_file(staged, 'mp4')
+        publish(staged, os.path.join(folder, filename))
+        return {"ui": {"images": [{"filename": filename, "subfolder": output_path, "type": self.type}], "animated": (True,)}}
+
     def save_video(self, video, output_path, filename_prefix, quality):
         """
         Save VIDEO object as MP4 using FFmpeg pipe input for efficient on-the-fly encoding.
@@ -164,6 +190,12 @@ class AnymatixSaveAnimatedMP4:
             f"output_path={output_path!r} filename_prefix={filename_prefix!r} quality={quality!r} "
             f"ffmpeg_available={FFMPEG_AVAILABLE} comfy_output_root={folder_paths.get_output_directory()!r}",
         )
+        # A finished file (`AnymatixVideoWithSound`) is delivered as it is by the rung a card writes when
+        # it asks for none. Any other rung is a request to encode, and is honoured below.
+        finished = getattr(video, "anymatix_finished_file", None)
+        if finished is not None and quality == "high_quality":
+            return self.save_finished(finished, output_path, filename_prefix)
+
         # An HDR rung refuses a VIDEO that does not say it holds HDR values,
         # before any frame is decoded or encoded.
         require_video_color_space(quality, video.get_color_space())
@@ -558,21 +590,9 @@ class AnymatixSaveAnimatedMP4:
                 # sibling that replaces the staged file only when complete.
                 mark_file(temp_file_path, container)
                 sign_file(temp_file_path, container)
-                with open(temp_file_path, 'r+b') as f:
-                    os.fsync(f.fileno())
-
-                os.replace(temp_file_path, file_path)
+                publish(temp_file_path, file_path)
                 _save_mp4_dbg("ATOMIC_REPLACE", f"final_path={file_path!r}")
 
-                try:
-                    dir_fd = os.open(full_output_path, os.O_DIRECTORY)
-                    try:
-                        os.fsync(dir_fd)
-                    finally:
-                        os.close(dir_fd)
-                except Exception:
-                    pass
-                
                 file_size = os.path.getsize(file_path)
                 duration = total_frames / fps
                 audio_info = " with audio" if audio_file_path is not None else ""
