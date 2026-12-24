@@ -190,8 +190,8 @@ class AnymatixSaveAnimatedMP4:
             f"output_path={output_path!r} filename_prefix={filename_prefix!r} quality={quality!r} "
             f"ffmpeg_available={FFMPEG_AVAILABLE} comfy_output_root={folder_paths.get_output_directory()!r}",
         )
-        # A finished file (`AnymatixVideoWithSound`) is delivered as it is by the rung a card writes when
-        # it asks for none. Any other rung is a request to encode, and is honoured below.
+        # A finished file (`AnymatixVideoWithSound`) is delivered as it is at the quality a card writes when
+        # it asks for none. Any other quality is a request to encode, and is honoured below.
         finished = getattr(video, "anymatix_finished_file", None)
         if finished is not None and quality == "high_quality":
             return self.save_finished(finished, output_path, filename_prefix)
